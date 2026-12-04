@@ -32,6 +32,7 @@ env/
 .env.*.local
 *.pem
 *.key
+mcp_config.json
 
 # Testing & Coverage
 .pytest_cache/
