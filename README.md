@@ -1,5 +1,6 @@
 # 💼 Fiscal Payroll Tracker
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Render%20(EU)-10B981?logo=render&logoColor=white)](https://fiscal-payroll-tracker.onrender.com)
 [![CI](https://github.com/DaniLinares99/fiscal-payroll-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/DaniLinares99/fiscal-payroll-tracker/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Typing](https://img.shields.io/badge/mypy-strict-blue)](pyproject.toml)
@@ -7,6 +8,9 @@
 [![Security](https://img.shields.io/badge/Security-PostgreSQL%20RLS%20%2B%20JWT-10B981)](migrations/001_initial_schema.sql)
 [![Docker](https://img.shields.io/badge/Docker-Multi--Stage%20Non--Root-2496ED?logo=docker&logoColor=white)](docker/Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+> **🚀 Demo en Vivo:** [https://fiscal-payroll-tracker.onrender.com](https://fiscal-payroll-tracker.onrender.com) *(desplegada en Europa/Frankfurt con Supabase PostgreSQL + RLS; el primer arranque en el tier gratuito de Render puede tardar ~30–50 s)*.  
+> Para probarla en 30 segundos: regístrate con un NIF de prueba (p. ej. `12345678Z`), abre **Subir Nómina (PDF)** y usa el generador integrado de PDFs de muestra (válido y con NIF ajeno para ver el bloqueo antierror en acción).
 
 Plataforma **SaaS multi-tenant** diseñada con estándares de ingeniería de producción para el procesamiento seguro de **nóminas españolas en PDF** y el cálculo de liquidaciones fiscales (**IRPF y Seguridad Social**).
 
