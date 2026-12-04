@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import sys
 import zipfile
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal, cast
@@ -38,6 +39,7 @@ from src.models import (  # noqa: E402
     ParsedPayroll,
     PayrollCreate,
     PayrollRead,
+    PayrollUpdate,
     RetentionStatus,
     UserProfileRead,
     UserRegisterSchema,
@@ -260,18 +262,23 @@ def _inject_custom_css() -> None:
         """
         <style>
         #MainMenu, footer, [data-testid="stDecoration"] { visibility: hidden; }
-        header[data-testid="stHeader"] { background: transparent; }
+        header[data-testid="stHeader"] {
+            background: transparent !important;
+            border-bottom: none !important;
+            box-shadow: none !important;
+        }
+        [data-testid="stHeader"]::after { display: none !important; }
 
         [data-testid="stAppViewContainer"] {
             background:
                 radial-gradient(
-                    900px circle at 12% 10%,
-                    rgba(16, 185, 129, 0.13),
+                    1100px circle at 14% 12%,
+                    rgba(16, 185, 129, 0.14),
                     transparent 55%
                 ),
                 radial-gradient(
-                    760px circle at 88% 85%,
-                    rgba(59, 130, 246, 0.12),
+                    950px circle at 88% 84%,
+                    rgba(59, 130, 246, 0.13),
                     transparent 55%
                 ),
                 #0B1120;
@@ -279,62 +286,61 @@ def _inject_custom_css() -> None:
 
         [data-testid="stSidebar"] {
             background: linear-gradient(180deg, #0F172A 0%, #0B1120 100%);
-            border-right: 1px solid rgba(148, 163, 184, 0.12);
+            border-right: 1px solid rgba(148, 163, 184, 0.14);
         }
 
         .block-container {
-            padding-top: 1.4rem;
-            padding-bottom: 2.2rem;
-            max-width: 1280px;
+            padding: 3.2rem 3.5rem 3.5rem 3.5rem !important;
+            max-width: 1580px !important;
         }
 
         /* Brand & Hero Showcase */
         .brand-eyebrow {
             display: inline-flex;
             align-items: center;
-            gap: 0.45rem;
-            padding: 0.3rem 0.8rem;
+            gap: 0.55rem;
+            padding: 0.42rem 1rem;
             border-radius: 999px;
-            font-size: 0.72rem;
+            font-size: 0.82rem;
             font-weight: 700;
             letter-spacing: 0.08em;
             text-transform: uppercase;
             color: #34D399;
             background: rgba(16, 185, 129, 0.12);
-            border: 1px solid rgba(16, 185, 129, 0.28);
-            margin-bottom: 0.85rem;
+            border: 1px solid rgba(16, 185, 129, 0.30);
+            margin-bottom: 1.15rem;
         }
         .brand-dot {
-            width: 7px;
-            height: 7px;
+            width: 8px;
+            height: 8px;
             border-radius: 50%;
             background: #10B981;
-            box-shadow: 0 0 10px #10B981;
+            box-shadow: 0 0 12px #10B981;
             display: inline-block;
         }
         .brand-header-row {
             display: flex;
             align-items: center;
-            gap: 0.75rem;
-            margin-bottom: 0.55rem;
+            gap: 0.95rem;
+            margin-bottom: 0.75rem;
         }
         .brand-logo-mark {
-            width: 42px;
-            height: 42px;
-            border-radius: 12px;
-            background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(6, 78, 59, 0.4));
-            border: 1px solid rgba(16, 185, 129, 0.42);
+            width: 54px;
+            height: 54px;
+            border-radius: 15px;
+            background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(6, 78, 59, 0.42));
+            border: 1px solid rgba(16, 185, 129, 0.45);
             display: flex;
             align-items: center;
             justify-content: center;
             flex-shrink: 0;
-            box-shadow: 0 8px 24px -6px rgba(16, 185, 129, 0.35);
+            box-shadow: 0 10px 28px -6px rgba(16, 185, 129, 0.38);
         }
         .brand-title {
-            font-size: 2.05rem;
+            font-size: 2.75rem;
             font-weight: 800;
-            letter-spacing: -0.03em;
-            line-height: 1.15;
+            letter-spacing: -0.035em;
+            line-height: 1.12;
             background: linear-gradient(135deg, #F8FAFC 25%, #A7F3D0 100%);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
@@ -342,21 +348,21 @@ def _inject_custom_css() -> None:
         }
         .brand-subtitle {
             color: #94A3B8;
-            font-size: 0.98rem;
-            line-height: 1.55;
-            margin: 0 0 1.25rem 0;
-            max-width: 560px;
+            font-size: 1.12rem;
+            line-height: 1.6;
+            margin: 0 0 1.65rem 0;
+            max-width: 680px;
         }
         .hero-visual-frame {
             position: relative;
-            border-radius: 18px;
+            border-radius: 22px;
             overflow: hidden;
-            border: 1px solid rgba(16, 185, 129, 0.24);
+            border: 1px solid rgba(16, 185, 129, 0.26);
             background: #0D1526;
             box-shadow:
-                0 24px 50px -16px rgba(0, 0, 0, 0.65),
-                0 0 0 1px rgba(255, 255, 255, 0.04) inset;
-            margin-bottom: 1rem;
+                0 28px 60px -16px rgba(0, 0, 0, 0.72),
+                0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+            margin-bottom: 1.25rem;
         }
         .hero-visual-frame img {
             width: 100%;
@@ -368,17 +374,17 @@ def _inject_custom_css() -> None:
             display: flex;
             flex-wrap: wrap;
             justify-content: space-between;
-            gap: 0.5rem;
-            padding: 0.65rem 1rem;
-            background: rgba(11, 17, 32, 0.88);
-            border-top: 1px solid rgba(148, 163, 184, 0.14);
-            font-size: 0.78rem;
+            gap: 0.75rem;
+            padding: 0.9rem 1.35rem;
+            background: rgba(11, 17, 32, 0.92);
+            border-top: 1px solid rgba(148, 163, 184, 0.16);
+            font-size: 0.9rem;
             color: #CBD5E1;
         }
         .hero-strip-item {
             display: inline-flex;
             align-items: center;
-            gap: 0.35rem;
+            gap: 0.45rem;
             font-weight: 600;
         }
         .hero-strip-accent { color: #34D399; }
@@ -386,25 +392,25 @@ def _inject_custom_css() -> None:
         .feature-grid {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 0.7rem;
-            margin-top: 0.25rem;
+            gap: 0.95rem;
+            margin-top: 0.35rem;
         }
         .feature-card {
-            background: rgba(17, 24, 39, 0.72);
-            border: 1px solid rgba(148, 163, 184, 0.14);
-            border-radius: 13px;
-            padding: 0.8rem 0.85rem;
+            background: rgba(17, 24, 39, 0.76);
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            border-radius: 15px;
+            padding: 1.1rem 1.15rem;
             backdrop-filter: blur(8px);
         }
         .feature-card-title {
-            font-size: 0.82rem;
+            font-size: 0.96rem;
             font-weight: 700;
             color: #F1F5F9;
-            margin-bottom: 0.25rem;
+            margin-bottom: 0.38rem;
         }
         .feature-card-desc {
-            font-size: 0.75rem;
-            line-height: 1.4;
+            font-size: 0.86rem;
+            line-height: 1.48;
             color: #94A3B8;
         }
 
@@ -412,60 +418,91 @@ def _inject_custom_css() -> None:
         .auth-panel-header {
             background: linear-gradient(
                 135deg,
-                rgba(17, 24, 39, 0.92),
-                rgba(15, 23, 42, 0.78)
+                rgba(17, 24, 39, 0.94),
+                rgba(15, 23, 42, 0.82)
             );
-            border: 1px solid rgba(148, 163, 184, 0.16);
-            border-radius: 16px;
-            padding: 1.1rem 1.25rem;
-            margin-bottom: 0.9rem;
+            border: 1px solid rgba(148, 163, 184, 0.18);
+            border-radius: 18px;
+            padding: 1.45rem 1.65rem;
+            margin-bottom: 1.15rem;
         }
         .auth-panel-title {
-            font-size: 1.25rem;
+            font-size: 1.55rem;
             font-weight: 700;
             color: #F8FAFC;
-            margin: 0 0 0.2rem 0;
+            margin: 0 0 0.3rem 0;
         }
         .auth-panel-sub {
-            font-size: 0.85rem;
+            font-size: 0.96rem;
             color: #94A3B8;
             margin: 0;
+            line-height: 1.5;
+        }
+        .auth-highlights-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.85rem;
+            margin-top: 1.15rem;
+        }
+        .auth-highlight-card {
+            background: rgba(15, 23, 42, 0.65);
+            border: 1px solid rgba(148, 163, 184, 0.14);
+            border-radius: 14px;
+            padding: 0.95rem 1.05rem;
+        }
+        .auth-highlight-title {
+            font-size: 0.88rem;
+            font-weight: 700;
+            color: #E2E8F0;
+            margin-bottom: 0.25rem;
+        }
+        .auth-highlight-desc {
+            font-size: 0.8rem;
+            color: #94A3B8;
+            line-height: 1.42;
         }
         .auth-trust-footer {
-            margin-top: 0.9rem;
-            padding: 0.75rem 1rem;
-            border-radius: 12px;
+            margin-top: 1rem;
+            padding: 0.9rem 1.1rem;
+            border-radius: 13px;
             background: rgba(15, 23, 42, 0.55);
             border: 1px solid rgba(148, 163, 184, 0.12);
-            font-size: 0.76rem;
+            font-size: 0.84rem;
             color: #94A3B8;
             text-align: center;
-            line-height: 1.45;
+            line-height: 1.5;
         }
 
-        /* Form & Tab Polish */
+        /* Form, Inputs & Tab Polish */
         [data-testid="stForm"] {
-            background: rgba(17, 24, 39, 0.78);
-            border: 1px solid rgba(148, 163, 184, 0.16);
-            border-radius: 16px;
-            padding: 1.25rem 1.25rem 1rem 1.25rem;
-            box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.55);
+            background: rgba(17, 24, 39, 0.82);
+            border: 1px solid rgba(148, 163, 184, 0.18);
+            border-radius: 18px;
+            padding: 1.65rem 1.65rem 1.35rem 1.65rem;
+            box-shadow: 0 22px 48px -18px rgba(0, 0, 0, 0.62);
+        }
+        [data-testid="stTextInput"] input {
+            min-height: 46px;
+            font-size: 0.98rem;
         }
         .stTabs [data-baseweb="tab-list"] {
-            gap: 0.4rem;
-            background: rgba(15, 23, 42, 0.7);
-            padding: 0.3rem;
-            border-radius: 12px;
-            border: 1px solid rgba(148, 163, 184, 0.14);
+            gap: 0.45rem;
+            background: rgba(15, 23, 42, 0.78);
+            padding: 0.38rem;
+            border-radius: 14px;
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            margin-bottom: 0.4rem;
         }
         .stTabs [data-baseweb="tab"] {
-            border-radius: 9px;
-            padding: 0.45rem 0.9rem;
+            flex: 1 1 0;
+            justify-content: center;
+            border-radius: 10px;
+            padding: 0.62rem 1rem;
             font-weight: 600;
-            font-size: 0.86rem;
+            font-size: 0.96rem;
         }
         .stTabs [aria-selected="true"] {
-            background: rgba(16, 185, 129, 0.16) !important;
+            background: rgba(16, 185, 129, 0.18) !important;
             color: #34D399 !important;
         }
         .stTabs [data-baseweb="tab-highlight"] {
@@ -478,9 +515,11 @@ def _inject_custom_css() -> None:
             background: linear-gradient(135deg, #10B981 0%, #059669 100%) !important;
             color: #022C22 !important;
             font-weight: 700 !important;
-            border: 1px solid rgba(52, 211, 153, 0.45) !important;
-            border-radius: 10px !important;
-            box-shadow: 0 8px 20px -8px rgba(16, 185, 129, 0.55);
+            font-size: 0.98rem !important;
+            min-height: 48px !important;
+            border: 1px solid rgba(52, 211, 153, 0.48) !important;
+            border-radius: 11px !important;
+            box-shadow: 0 10px 24px -8px rgba(16, 185, 129, 0.58);
             transition: transform 0.15s ease, box-shadow 0.15s ease;
         }
         button[kind="primary"]:hover,
@@ -488,13 +527,20 @@ def _inject_custom_css() -> None:
         [data-testid="stFormSubmitButton"] button[kind="primary"]:hover,
         [data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"]:hover {
             transform: translateY(-1px);
-            box-shadow: 0 12px 24px -8px rgba(16, 185, 129, 0.7);
+            box-shadow: 0 14px 28px -8px rgba(16, 185, 129, 0.72);
         }
 
-        /* Dashboard Badges & Traffic Light */
+        /* Dashboard KPI Cards, Badges & Traffic Light */
+        [data-testid="stMetric"] {
+            background: rgba(17, 24, 39, 0.78);
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            border-radius: 14px;
+            padding: 1rem 1.15rem;
+            box-shadow: 0 12px 26px -16px rgba(0, 0, 0, 0.55);
+        }
         .security-pill {
             display: inline-block;
-            padding: 0.25rem 0.7rem;
+            padding: 0.28rem 0.75rem;
             border-radius: 999px;
             font-size: 0.8rem;
             font-weight: 600;
@@ -504,18 +550,19 @@ def _inject_custom_css() -> None:
             margin-bottom: 0.5rem;
         }
         .traffic-card {
-            padding: 1.1rem 1.3rem;
-            border-radius: 0.75rem;
+            padding: 1.15rem 1.35rem;
+            border-radius: 0.85rem;
             border-left: 6px solid;
-            margin: 0.75rem 0 1.25rem 0;
+            margin: 0.85rem 0 1.35rem 0;
         }
-        .traffic-green { background: rgba(16, 185, 129, 0.10); border-color: #10b981; }
+        .traffic-green { background: rgba(16, 185, 129, 0.11); border-color: #10b981; }
         .traffic-amber { background: rgba(245, 158, 11, 0.12); border-color: #f59e0b; }
         .traffic-red   { background: rgba(239, 68, 68, 0.12);  border-color: #ef4444; }
 
-        @media (max-width: 900px) {
-            .feature-grid { grid-template-columns: 1fr; }
-            .brand-title { font-size: 1.65rem; }
+        @media (max-width: 1100px) {
+            .block-container { padding: 2.2rem 1.4rem 2.5rem 1.4rem !important; }
+            .brand-title { font-size: 2.1rem; }
+            .feature-grid, .auth-highlights-grid { grid-template-columns: 1fr; }
         }
         </style>
         """,
@@ -606,7 +653,7 @@ def _render_brand_showcase() -> None:
     """Render the FinTech brand hero column with bespoke glassmorphism artwork."""
     hero_uri = _load_login_hero_data_uri()
     logo_svg = (
-        '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" '
+        '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" '
         'xmlns="http://www.w3.org/2000/svg">'
         '<path d="M12 2L4 5.5V11.2C4 16.5 7.4 21.2 12 22.5C16.6 21.2 20 16.5 20 11.2V5.5L12 2Z" '
         'stroke="#34D399" stroke-width="1.9" stroke-linejoin="round"/>'
@@ -825,9 +872,35 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
 
         st.markdown(
             """
+            <div class="auth-highlights-grid">
+                <div class="auth-highlight-card">
+                    <div class="auth-highlight-title">🔐 PostgreSQL RLS Real</div>
+                    <div class="auth-highlight-desc">
+                        Aislamiento criptográfico por titular a nivel de fila en base de datos.
+                    </div>
+                </div>
+                <div class="auth-highlight-card">
+                    <div class="auth-highlight-title">🇪🇸 Motor LIRPF 18 CCAA</div>
+                    <div class="auth-highlight-desc">
+                        Proyección anual de Renta, alerta Art. 96 y ajuste Modelo 145.
+                    </div>
+                </div>
+                <div class="auth-highlight-card">
+                    <div class="auth-highlight-title">🛡️ Protección Fuerza Bruta</div>
+                    <div class="auth-highlight-desc">
+                        Sesiones JWT firmadas, enlaces de un solo uso y rate limiting activo.
+                    </div>
+                </div>
+                <div class="auth-highlight-card">
+                    <div class="auth-highlight-title">⚖️ RGPD por Diseño</div>
+                    <div class="auth-highlight-desc">
+                        Exportación portable (Art. 20) y borrado irreversible (Art. 17).
+                    </div>
+                </div>
+            </div>
             <div class="auth-trust-footer">
-                🔐 Cifrado TLS · Sesiones JWT firmadas · Protección fuerza bruta ·
-                Derecho al olvido permanente (Art. 17 RGPD)
+                🔐 Cifrado en tránsito TLS · Sin almacenamiento de PDFs originales ·
+                Validación estricta de NIF/NIE español
             </div>
             """,
             unsafe_allow_html=True,
@@ -981,12 +1054,16 @@ def _render_dashboard(
             )
         )
         fig_bar.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font={"color": "#E2E8F0"},
             barmode="stack",
-            xaxis_title="Periodo",
-            yaxis_title="Importe (€)",
+            xaxis={"title": "Periodo", "gridcolor": "rgba(148,163,184,0.12)"},
+            yaxis={"title": "Importe (€)", "gridcolor": "rgba(148,163,184,0.12)"},
             legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 0},
             margin={"l": 20, "r": 20, "t": 35, "b": 20},
-            height=380,
+            height=400,
         )
         st.plotly_chart(fig_bar, use_container_width=True)
 
@@ -1015,8 +1092,12 @@ def _render_dashboard(
             },
         )
         fig_donut.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font={"color": "#E2E8F0"},
             margin={"l": 10, "r": 10, "t": 20, "b": 20},
-            height=380,
+            height=400,
             legend={"orientation": "h", "yanchor": "bottom", "y": -0.15},
         )
         st.plotly_chart(fig_donut, use_container_width=True)
@@ -1358,15 +1439,100 @@ def _render_history_and_profile(
             )
 
             st.divider()
-            st.subheader("Eliminar una nómina")
-            options = {
+            options_by_label: dict[str, PayrollRead] = {
                 f"{p.year}-{p.month:02d}{' (Extra)' if p.is_extra_pay else ''} · "
-                f"{p.company_name} ({_format_eur(p.net_salary)})": p.id
+                f"{p.company_name} ({_format_eur(p.net_salary)})": p
                 for p in all_payrolls
             }
-            selected_label = st.selectbox("Selecciona nómina a eliminar", list(options.keys()))
+
+            with st.expander("✏️ Editar una nómina registrada"):
+                edit_label = st.selectbox(
+                    "Selecciona nómina a editar",
+                    list(options_by_label.keys()),
+                    key="edit_payroll_select",
+                )
+                target_rec = options_by_label[edit_label]
+                with st.form("edit_payroll_form"):
+                    ec1, ec2, ec3 = st.columns([2, 1, 1])
+                    e_company = ec1.text_input("Empresa", value=target_rec.company_name)
+                    e_month = ec2.number_input(
+                        "Mes", min_value=1, max_value=12, value=target_rec.month
+                    )
+                    e_year = ec3.number_input(
+                        "Año", min_value=2000, max_value=2100, value=target_rec.year
+                    )
+                    e_extra = st.checkbox("Es Paga Extraordinaria", value=target_rec.is_extra_pay)
+
+                    em1, em2, em3, em4, em5 = st.columns(5)
+                    e_gross = em1.number_input(
+                        "Bruto (€)",
+                        min_value=0.0,
+                        value=float(target_rec.gross_salary),
+                        step=10.0,
+                        format="%.2f",
+                    )
+                    e_ss = em2.number_input(
+                        "Seg. Social (€)",
+                        min_value=0.0,
+                        value=float(target_rec.ss_contribution),
+                        step=5.0,
+                        format="%.2f",
+                    )
+                    e_irpf_rate = em3.number_input(
+                        "IRPF (%)",
+                        min_value=0.0,
+                        max_value=60.0,
+                        value=float(target_rec.irpf_rate),
+                        step=0.5,
+                        format="%.2f",
+                    )
+                    e_irpf_amt = em4.number_input(
+                        "IRPF (€)",
+                        min_value=0.0,
+                        value=float(target_rec.irpf_amount),
+                        step=5.0,
+                        format="%.2f",
+                    )
+                    e_net = em5.number_input(
+                        "Neto (€)",
+                        min_value=0.0,
+                        value=float(target_rec.net_salary),
+                        step=10.0,
+                        format="%.2f",
+                    )
+                    if st.form_submit_button(
+                        "💾 Guardar cambios de la nómina", type="primary", use_container_width=True
+                    ):
+                        try:
+                            upd_payload = PayrollUpdate(
+                                company_name=e_company,
+                                year=int(e_year),
+                                month=int(e_month),
+                                is_extra_pay=e_extra,
+                                gross_salary=Decimal(f"{e_gross:.2f}"),
+                                ss_contribution=Decimal(f"{e_ss:.2f}"),
+                                irpf_rate=Decimal(f"{e_irpf_rate:.2f}"),
+                                irpf_amount=Decimal(f"{e_irpf_amt:.2f}"),
+                                net_salary=Decimal(f"{e_net:.2f}"),
+                            )
+                            payroll_repo.update_for_user(
+                                user_id=user.user_id,
+                                payroll_id=target_rec.id,
+                                payload=upd_payload,
+                            )
+                            st.success("Nómina actualizada correctamente.")
+                            st.rerun()
+                        except (DuplicateRecordError, TenantAccessError, ValidationError) as exc:
+                            st.error(str(exc))
+
+            st.subheader("Eliminar una nómina")
+            selected_label = st.selectbox(
+                "Selecciona nómina a eliminar",
+                list(options_by_label.keys()),
+                key="delete_payroll_select",
+            )
             if st.button("🗑️ Eliminar nómina seleccionada", type="secondary"):
-                target_id: UUID = options[selected_label]
+                target_id: UUID = options_by_label[selected_label].id
                 try:
                     payroll_repo.delete_for_user(user_id=user.user_id, payroll_id=target_id)
                     st.success("Nómina eliminada correctamente.")
@@ -1406,6 +1572,25 @@ def _render_history_and_profile(
                     st.rerun()
                 except (NIFValidationError, DuplicateRecordError, SecurityError) as exc:
                     st.error(str(exc))
+
+        st.divider()
+        st.subheader("📦 Portabilidad de Datos (Art. 20 RGPD)")
+        st.caption(
+            "Descarga una copia estructurada en formato JSON con tu perfil y todo tu "
+            "historial de nóminas (sin contraseñas ni secretos internos)."
+        )
+        export_bundle = {
+            "exported_at_utc": datetime.now(UTC).isoformat(),
+            "profile": user.model_dump(mode="json"),
+            "payrolls": [p.model_dump(mode="json") for p in all_payrolls],
+        }
+        st.download_button(
+            "⬇️ Descargar mis datos completos (JSON · Art. 20 RGPD)",
+            data=json.dumps(export_bundle, ensure_ascii=False, indent=2).encode("utf-8"),
+            file_name=f"rgpd_export_{mask_nif(user.nif)}.json",
+            mime="application/json",
+            use_container_width=True,
+        )
 
         st.divider()
         st.subheader("⚠️ Derecho al Olvido (Art. 17 RGPD)")

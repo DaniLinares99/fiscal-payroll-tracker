@@ -265,6 +265,20 @@ class PayrollCreate(BaseModel):
         return validate_spanish_nif(value)
 
 
+class PayrollUpdate(BaseModel):
+    """Validated payload for updating an existing payroll record owned by a tenant."""
+
+    company_name: str = Field(min_length=1, max_length=200)
+    year: int = Field(ge=2000, le=2100)
+    month: int = Field(ge=1, le=12)
+    is_extra_pay: bool = Field(default=False)
+    gross_salary: Decimal = Field(ge=Decimal("0.00"))
+    ss_contribution: Decimal = Field(ge=Decimal("0.00"))
+    irpf_rate: Decimal = Field(ge=Decimal("0.00"), le=Decimal("60.00"))
+    irpf_amount: Decimal = Field(ge=Decimal("0.00"))
+    net_salary: Decimal = Field(ge=Decimal("0.00"))
+
+
 class PayrollRead(BaseModel):
     """Serializable payroll entity returned to the UI and fiscal engine."""
 

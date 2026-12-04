@@ -22,6 +22,7 @@ from src.models import (
     Payroll,
     PayrollCreate,
     PayrollRead,
+    PayrollUpdate,
     RegistrationResult,
     UserProfile,
     UserProfileRead,
@@ -454,6 +455,42 @@ class PayrollRepository:
                 .order_by(Payroll.year.desc())
             )
             return list(session.scalars(stmt).all())
+
+    def update_for_user(
+        self,
+        *,
+        user_id: UUID,
+        payroll_id: UUID,
+        payload: PayrollUpdate,
+    ) -> PayrollRead:
+        """Update an existing payroll ONLY if owned by user_id."""
+        try:
+            with self._db.session(tenant_user_id=user_id) as session:
+                stmt = select(Payroll).where(
+                    Payroll.id == payroll_id,
+                    Payroll.user_id == user_id,
+                )
+                row = session.scalar(stmt)
+                if row is None:
+                    raise TenantAccessError(
+                        "Nómina no encontrada o sin permisos de acceso para este usuario."
+                    )
+                row.company_name = payload.company_name.strip()
+                row.year = payload.year
+                row.month = payload.month
+                row.is_extra_pay = payload.is_extra_pay
+                row.gross_salary = payload.gross_salary
+                row.ss_contribution = payload.ss_contribution
+                row.irpf_rate = payload.irpf_rate
+                row.irpf_amount = payload.irpf_amount
+                row.net_salary = payload.net_salary
+                session.flush()
+                return PayrollRead.model_validate(row)
+        except IntegrityError as exc:
+            raise DuplicateRecordError(
+                f"Ya existe otra nómina registrada para {payload.month:02d}/{payload.year} "
+                f"de la empresa '{payload.company_name}'."
+            ) from exc
 
     def delete_for_user(self, user_id: UUID, payroll_id: UUID) -> None:
         """Delete a payroll only if owned by user_id; raise TenantAccessError otherwise."""

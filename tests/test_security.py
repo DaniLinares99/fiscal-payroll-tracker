@@ -18,7 +18,7 @@ from src.database import (
     UserRepository,
 )
 from src.mailer import EmailDeliveryError, EmailService
-from src.models import AdminUserSummary, PayrollCreate, UserRegisterSchema
+from src.models import AdminUserSummary, PayrollCreate, PayrollUpdate, UserRegisterSchema
 from src.security import (
     AdminAccessError,
     AuthenticationError,
@@ -487,3 +487,78 @@ def test_rls_migration_sql_contains_required_policies() -> None:
     assert "is_email_verified" in sql_002
     assert "audit_logs" in sql_002
     assert "FORCE ROW LEVEL SECURITY" in sql_002
+
+
+def test_payroll_update_tenant_isolation(
+    isolated_db: tuple[
+        DatabaseManager, UserRepository, PayrollRepository, AdminRepository, Settings
+    ],
+) -> None:
+    _, user_repo, payroll_repo, _, _ = isolated_db
+    owner = user_repo.register_user(
+        UserRegisterSchema(
+            email="owner@empresa.es",
+            password="OwnerPassword123!",
+            full_name="Owner User",
+            nif="12345678Z",
+        )
+    )
+    intruder = user_repo.register_user(
+        UserRegisterSchema(
+            email="intruder@empresa.es",
+            password="IntruderPassword123!",
+            full_name="Intruder User",
+            nif="00000000T",
+        )
+    )
+    created = payroll_repo.create_for_user(
+        user_id=owner.profile.user_id,
+        authenticated_user_nif=owner.profile.nif,
+        payload=PayrollCreate(
+            company_name="Iberia Tech S.L.",
+            employee_nif="12345678Z",
+            year=2026,
+            month=5,
+            gross_salary=Decimal("3000.00"),
+            ss_contribution=Decimal("190.00"),
+            irpf_rate=Decimal("18.00"),
+            irpf_amount=Decimal("540.00"),
+            net_salary=Decimal("2270.00"),
+        ),
+    )
+
+    updated = payroll_repo.update_for_user(
+        user_id=owner.profile.user_id,
+        payroll_id=created.id,
+        payload=PayrollUpdate(
+            company_name="Iberia Tech S.L.",
+            year=2026,
+            month=5,
+            is_extra_pay=False,
+            gross_salary=Decimal("3200.00"),
+            ss_contribution=Decimal("200.00"),
+            irpf_rate=Decimal("19.00"),
+            irpf_amount=Decimal("608.00"),
+            net_salary=Decimal("2392.00"),
+        ),
+    )
+    assert updated.gross_salary == Decimal("3200.00")
+    assert updated.net_salary == Decimal("2392.00")
+
+    # Cross-tenant update MUST be blocked
+    with pytest.raises(TenantAccessError):
+        payroll_repo.update_for_user(
+            user_id=intruder.profile.user_id,
+            payroll_id=created.id,
+            payload=PayrollUpdate(
+                company_name="Hacked Corp",
+                year=2026,
+                month=5,
+                is_extra_pay=False,
+                gross_salary=Decimal("1.00"),
+                ss_contribution=Decimal("0.00"),
+                irpf_rate=Decimal("0.00"),
+                irpf_amount=Decimal("0.00"),
+                net_salary=Decimal("1.00"),
+            ),
+        )
