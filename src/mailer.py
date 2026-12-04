@@ -39,6 +39,88 @@ class EmailService:
         query = urlencode({"verify_token": token})
         return f"{base}/?{query}"
 
+    def build_password_reset_url(self, token: str) -> str:
+        """Build the clickable single-use password reset URL."""
+        base = self._settings.app_base_url.rstrip("/")
+        query = urlencode({"reset_token": token})
+        return f"{base}/?{query}"
+
+    def send_password_reset_email(
+        self,
+        *,
+        recipient_email: str,
+        recipient_name: str,
+        reset_token: str,
+    ) -> EmailDispatchResult:
+        """Dispatch a single-use password reset email (30-min expiration)."""
+        reset_url = self.build_password_reset_url(reset_token)
+        subject = f"Restablecer contraseña — {self._settings.app_name}"
+        safe_name = html.escape(recipient_name)
+        safe_url = html.escape(reset_url, quote=True)
+
+        plain_body = (
+            f"Hola {recipient_name},\n\n"
+            f"Has solicitado restablecer tu contraseña en {self._settings.app_name}.\n"
+            "Usa el siguiente enlace de un solo uso (válido durante 30 minutos):\n\n"
+            f"{reset_url}\n\n"
+            "Si no realizaste esta solicitud, ignora este mensaje.\n"
+        )
+        html_body = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto;">
+            <h2 style="color: #0f172a;">🔐 {html.escape(self._settings.app_name)}</h2>
+            <p>Hola <strong>{safe_name}</strong>,</p>
+            <p>
+                Hemos recibido una solicitud para restablecer la contraseña de tu cuenta.
+                Este enlace es de <strong>un solo uso</strong> y expira en 30 minutos:
+            </p>
+            <p style="margin: 24px 0;">
+                <a href="{safe_url}"
+                   style="background: #2563eb; color: #ffffff; padding: 12px 22px;
+                          text-decoration: none; border-radius: 6px; font-weight: 600;">
+                    🔑 Restablecer mi contraseña
+                </a>
+            </p>
+            <p style="font-size: 0.9rem; color: #4b5563;">
+                Si no has solicitado este cambio, puedes ignorar este correo de forma segura.<br/>
+                <span style="word-break: break-all;">{safe_url}</span>
+            </p>
+        </div>
+        """
+
+        if self._settings.resend_api_key.strip():
+            self._send_via_resend(recipient_email, subject, plain_body, html_body)
+            return EmailDispatchResult(
+                sent=True,
+                provider="resend",
+                verification_url=reset_url,
+                detail="Correo de recuperación enviado vía Resend.",
+            )
+
+        if self._settings.smtp_host.strip() and self._settings.smtp_user.strip():
+            self._send_via_smtp(recipient_email, subject, plain_body, html_body)
+            return EmailDispatchResult(
+                sent=True,
+                provider="smtp",
+                verification_url=reset_url,
+                detail="Correo de recuperación enviado vía SMTP.",
+            )
+
+        if self._settings.app_env in {"development", "test"}:
+            return EmailDispatchResult(
+                sent=False,
+                provider="dev-preview",
+                verification_url=reset_url,
+                detail=(
+                    "Modo desarrollo sin proveedor SMTP/Resend configurado: "
+                    "usa el enlace temporal de recuperación mostrado abajo."
+                ),
+            )
+
+        raise EmailDeliveryError(
+            "No hay proveedor de correo configurado en producción. "
+            "Configura RESEND_API_KEY o SMTP_HOST/SMTP_USER/SMTP_PASSWORD en Render."
+        )
+
     def send_verification_email(
         self,
         *,

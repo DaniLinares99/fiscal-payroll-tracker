@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Decimal
 
-from src.models import FiscalSummary, PayrollRead, RetentionStatus
+from src.models import FiscalSummary, PayrollRead, RetentionStatus, WhatIfSimulationResult
 
 _TWO_PLACES = Decimal("0.01")
 _HUNDRED = Decimal("100")
@@ -104,6 +104,11 @@ ART20_PHASEOUT_SLOPE = Decimal("1.4915")
 UNDERWITHHOLDING_AMBER_LIMIT = Decimal("-250.00")
 UNDERWITHHOLDING_RED_LIMIT = Decimal("-750.00")
 OVERWITHHOLDING_AMBER_LIMIT = Decimal("600.00")
+
+# Art. 96 LIRPF filing thresholds (Spain)
+SINGLE_PAYER_FILING_THRESHOLD = Decimal("22000.00")
+MULTI_PAYER_FILING_THRESHOLD = Decimal("15876.00")
+SECOND_PAYER_TRIGGER_AMOUNT = Decimal("1500.00")
 
 
 def _quantize(value: Decimal) -> Decimal:
@@ -375,6 +380,48 @@ def compute_fiscal_summary(
         projected_annual_gross=projected_annual_gross,
     )
 
+    # Multi-payer analysis (Art. 96 LIRPF: 2+ employers in same fiscal year)
+    gross_by_company: dict[str, Decimal] = {}
+    for p in year_payrolls:
+        key = p.company_name.strip().upper()
+        gross_by_company[key] = gross_by_company.get(key, Decimal("0.00")) + p.gross_salary
+
+    distinct_payers = len(gross_by_company)
+    sorted_totals = sorted(gross_by_company.values(), reverse=True)
+    secondary_payers_gross = _quantize(sum(sorted_totals[1:], Decimal("0.00")))
+
+    renta_filing_required = projected_annual_gross > SINGLE_PAYER_FILING_THRESHOLD or (
+        distinct_payers >= 2
+        and secondary_payers_gross > SECOND_PAYER_TRIGGER_AMOUNT
+        and projected_annual_gross > MULTI_PAYER_FILING_THRESHOLD
+    )
+
+    multi_payer_alert: str | None = None
+    if distinct_payers >= 2:
+        if secondary_payers_gross > SECOND_PAYER_TRIGGER_AMOUNT:
+            multi_payer_alert = (
+                f"Detectados {distinct_payers} pagadores en {year} "
+                f"(2.º y siguientes: {secondary_payers_gross:,.2f} € > 1.500 €). "
+                "Según el Art. 96 LIRPF, el límite de obligación de declarar baja de "
+                "22.000 € a 15.876 € anuales y suele generar retención insuficiente."
+            )
+        else:
+            multi_payer_alert = (
+                f"Detectados {distinct_payers} pagadores en {year} "
+                f"(2.º y siguientes: {secondary_payers_gross:,.2f} € ≤ 1.500 €). "
+                "Mientras no superes 1.500 € del 2.º pagador se mantiene el umbral de 22.000 €."
+            )
+
+    # Exact IRPF % needed on remaining projected gross to land near 0 € in Renta
+    recommended_remaining_rate: Decimal | None = None
+    remaining_gross = projected_annual_gross - total_gross
+    if distinct_months < 12 and remaining_gross > Decimal("0.00"):
+        remaining_tax_needed = max(Decimal("0.00"), estimated_liability - total_irpf)
+        raw_rate = (remaining_tax_needed / remaining_gross) * _HUNDRED
+        recommended_remaining_rate = _quantize(
+            min(Decimal("47.00"), max(Decimal("0.00"), raw_rate))
+        )
+
     return FiscalSummary(
         year=year,
         autonomous_region=autonomous_region,
@@ -395,4 +442,54 @@ def compute_fiscal_summary(
         retention_status=status,
         retention_label=label,
         retention_advice=advice,
+        distinct_payers=distinct_payers,
+        secondary_payers_gross=secondary_payers_gross,
+        renta_filing_required=renta_filing_required,
+        multi_payer_alert=multi_payer_alert,
+        recommended_remaining_irpf_rate=recommended_remaining_rate,
+    )
+
+
+def simulate_what_if_scenario(
+    summary: FiscalSummary,
+    *,
+    salary_change_pct: Decimal = Decimal("0.00"),
+    extra_bonus_eur: Decimal = Decimal("0.00"),
+    custom_irpf_rate_pct: Decimal | None = None,
+) -> WhatIfSimulationResult:
+    """Simulate annual IRPF & net impact of a raise, bonus, or voluntary IRPF % change."""
+    base_gross = summary.projected_annual_gross
+    base_ss = summary.projected_annual_ss
+    ss_ratio = (base_ss / base_gross) if base_gross > Decimal("0.00") else Decimal("0.0645")
+
+    multiplier = Decimal("1.00") + (salary_change_pct / _HUNDRED)
+    sim_gross = _quantize(max(Decimal("0.00"), (base_gross * multiplier) + extra_bonus_eur))
+
+    # Spanish Social Security maximum contribution base cap (~58,914 €/year in 2025/2026)
+    ss_max_base = Decimal("58914.00")
+    sim_ss = _quantize(min(sim_gross, ss_max_base) * ss_ratio)
+
+    effective_rate = (
+        custom_irpf_rate_pct if custom_irpf_rate_pct is not None else summary.effective_irpf_rate
+    )
+    sim_withheld = _quantize((sim_gross * effective_rate) / _HUNDRED)
+    sim_liability = estimate_annual_irpf_liability(
+        annual_gross=sim_gross,
+        annual_ss=sim_ss,
+        autonomous_region=summary.autonomous_region,
+    )
+    sim_delta = _quantize(sim_withheld - sim_liability)
+    sim_net = _quantize(max(Decimal("0.00"), sim_gross - sim_ss - sim_withheld))
+    status, label, _ = evaluate_retention_traffic_light(sim_delta, sim_gross)
+
+    return WhatIfSimulationResult(
+        simulated_annual_gross=sim_gross,
+        simulated_annual_ss=sim_ss,
+        simulated_annual_irpf_withheld=sim_withheld,
+        simulated_irpf_liability=sim_liability,
+        simulated_annual_net=sim_net,
+        simulated_renta_delta=sim_delta,
+        simulated_effective_rate=_quantize(effective_rate),
+        retention_status=status,
+        retention_label=label,
     )

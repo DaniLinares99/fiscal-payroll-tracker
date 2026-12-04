@@ -22,11 +22,12 @@ Construida bajo principios de **arquitectura limpia**, **tipado estricto (`mypy 
 
 | Módulo | Funcionalidad |
 | :--- | :--- |
-| **🔒 Aislamiento Multi-Tenant (RLS)** | Cada entidad (`user_profiles`, `payrolls`) queda vinculada a un `user_id` UUID inmutable. PostgreSQL aplica **Row Level Security (`FORCE ROW LEVEL SECURITY`)** mediante `auth.uid() = user_id` y triggers que impiden modificar `user_id`. |
-| **🛡️ Validación Cruzada Antierror** | Algoritmo oficial **módulo 23** para NIF/NIE español. Al subir un PDF, el extractor inspecciona el NIF/NIE del documento (ignorando el CIF empresarial) y **bloquea la subida** si no coincide con el titular autenticado. |
-| **📄 Extractor Multi-ERP (`parser.py`)** | Motor basado en `pdfplumber` y regex deterministas compatible con **Sage**, **A3Nom**, **Meta4**, **Workday** y el recibo oficial español. Sanitización estricta de importes (`2.450,50 €` → `Decimal("2450.50")`) y verificación aritmética. |
-| **📊 Motor Fiscal LIRPF (`engine.py`)** | Acumulados **Year-To-Date (YTD)** en `Decimal`, tipo medio efectivo `(IRPF / Bruto) * 100`, rendimiento neto previo (`Bruto - SS`), escalas estatal + autonómicas (Madrid, Cataluña, Andalucía, C. Valenciana, Galicia y Referencia) con Art. 19, Art. 20 y mínimo personal (5.550 €), y **Semáforo de Retención** (`🟢 Verde / 🟡 Ámbar / 🔴 Rojo`). |
-| **🖥️ Dashboard SaaS (`app.py`)** | Interfaz interactiva en Streamlit con sesiones **JWT**, generador integrado de PDFs de demostración (válido y con NIF ajeno para auditar el bloqueo), KPIs anuales, gráficos **Plotly** y exportación CSV aislada por tenant. |
+| **🔒 Aislamiento Multi-Tenant (RLS)** | Cada entidad (`user_profiles`, `payrolls`, `audit_logs`) queda vinculada a un `user_id` UUID inmutable. PostgreSQL aplica **Row Level Security (`FORCE ROW LEVEL SECURITY`)** mediante `auth.uid() = user_id` y triggers que impiden modificar `user_id`. |
+| **🛡️ Validación Cruzada Antierror y Auth** | Algoritmo oficial **módulo 23** para NIF/NIE (bloqueando PDFs ajenos), verificación de email por enlace JWT de propósito único, recuperación de contraseña stateless de **un solo uso** (`pwd_fp`) y protección anti fuerza bruta (`LoginRateLimiter`). |
+| **🏛️ Administración RGPD (Art. 5, 17 y 25)** | Panel de administración con **minimización estricta** (métricas agregadas, NIF enmascarado y conteo de nóminas — cero acceso a salarios/PDFs), auditoría sin PII y **Derecho al Olvido** en cascada. |
+| **📄 Extractor Multi-ERP + Batch Upload (`parser.py`)** | Motor `pdfplumber` + regex compatible con **Sage**, **A3Nom**, **Meta4**, **Workday** y estándar ES, sanitización `Decimal` (`2.450,50 €` → `2450.50`) y **subida masiva por lotes** con validación NIF por archivo. |
+| **📊 Motor Fiscal LIRPF + Simulador (`engine.py`)** | Acumulados **YTD**, tipo efectivo, rendimiento neto previo (`Bruto - SS`), escalas estatal + autonómicas (Madrid, Cataluña, Andalucía, C. Valenciana, Galicia), **alerta multi-pagador (Art. 96)**, cálculo de **% IRPF para meses restantes**, **Semáforo de Retención** y simulador interactivo «Qué pasa si…». |
+| **📑 Informe Fiscal PDF + Dashboard (`report.py`, `app.py`)** | Interfaz Streamlit + Plotly, generador integrado de lote ZIP demo (4 meses, 2 pagadores), exportación CSV y **descarga en 1 clic de Informe Fiscal Anual en PDF** listo para gestor o Renta. |
 
 ---
 

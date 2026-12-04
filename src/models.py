@@ -317,3 +317,23 @@ class FiscalSummary(BaseModel):
     retention_status: RetentionStatus
     retention_label: str
     retention_advice: str
+    # Spanish multi-payer (Art. 96 LIRPF) & HR remaining-month adjustment fields
+    distinct_payers: int = 0
+    secondary_payers_gross: Decimal = Decimal("0.00")
+    renta_filing_required: bool = False
+    multi_payer_alert: str | None = None
+    recommended_remaining_irpf_rate: Decimal | None = None
+
+
+class WhatIfSimulationResult(BaseModel):
+    """Output of an interactive salary/bonus/IRPF adjustment simulation."""
+
+    simulated_annual_gross: Decimal
+    simulated_annual_ss: Decimal
+    simulated_annual_irpf_withheld: Decimal
+    simulated_irpf_liability: Decimal
+    simulated_annual_net: Decimal
+    simulated_renta_delta: Decimal
+    simulated_effective_rate: Decimal
+    retention_status: RetentionStatus
+    retention_label: str

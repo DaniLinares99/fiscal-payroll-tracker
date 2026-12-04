@@ -12,8 +12,10 @@ from src.engine import (
     compute_progressive_irpf_quota,
     estimate_annual_irpf_liability,
     evaluate_retention_traffic_light,
+    simulate_what_if_scenario,
 )
-from src.models import PayrollRead, RetentionStatus
+from src.models import PayrollRead, RetentionStatus, UserProfileRead
+from src.report import generate_annual_fiscal_report_pdf
 
 
 def _make_payroll(
@@ -178,3 +180,54 @@ def test_autonomous_region_brackets_affect_irpf_liability() -> None:
     assert (
         summary_madrid.estimated_annual_irpf_liability < summary_cat.estimated_annual_irpf_liability
     )
+
+
+def test_multipayer_art96_alert_what_if_and_pdf_report() -> None:
+    p1 = _make_payroll(
+        month=1,
+        gross="1600.00",
+        ss="103.20",
+        irpf_rate="8.00",
+        irpf_amount="128.00",
+        net="1368.80",
+    )
+    p2 = p1.model_copy(
+        update={
+            "id": uuid4(),
+            "month": 2,
+            "company_name": "Segundo Pagador S.A.",
+            "gross_salary": Decimal("1600.00"),
+        }
+    )
+    summary = compute_fiscal_summary([p1, p2], year=2025, autonomous_region="Madrid")
+
+    # Projected gross = 19,200 € (< 22k €) BUT 2nd payer = 1,600 € (> 1,500 €) -> Renta required!
+    assert summary.distinct_payers == 2
+    assert summary.secondary_payers_gross == Decimal("1600.00")
+    assert summary.renta_filing_required is True
+    assert summary.multi_payer_alert is not None
+    assert summary.recommended_remaining_irpf_rate is not None
+
+    sim = simulate_what_if_scenario(
+        summary,
+        salary_change_pct=Decimal("10.00"),
+        extra_bonus_eur=Decimal("3000.00"),
+        custom_irpf_rate_pct=Decimal("15.00"),
+    )
+    assert sim.simulated_annual_gross > summary.projected_annual_gross
+    assert sim.simulated_effective_rate == Decimal("15.00")
+
+    user = UserProfileRead(
+        user_id=uuid4(),
+        email="demo@empresa.es",
+        full_name="Daniel Linares",
+        nif="12345678Z",
+        role="user",
+        is_email_verified=True,
+        annual_payments=12,
+        autonomous_region="Madrid",
+        created_at=datetime.now(UTC),
+    )
+    pdf_bytes = generate_annual_fiscal_report_pdf(user, summary, [p1, p2])
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 1500

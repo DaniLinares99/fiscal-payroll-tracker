@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import sys
+import zipfile
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -29,7 +30,7 @@ from src.database import (  # noqa: E402
     PayrollRepository,
     UserRepository,
 )
-from src.engine import compute_fiscal_summary  # noqa: E402
+from src.engine import compute_fiscal_summary, simulate_what_if_scenario  # noqa: E402
 from src.mailer import EmailDeliveryError, EmailService  # noqa: E402
 from src.models import (  # noqa: E402
     FiscalSummary,
@@ -41,12 +42,15 @@ from src.models import (  # noqa: E402
     UserRegisterSchema,
 )
 from src.parser import PayrollParseError, parse_payroll_pdf  # noqa: E402
+from src.report import generate_annual_fiscal_report_pdf  # noqa: E402
 from src.security import (  # noqa: E402
     AdminAccessError,
     AuthenticationError,
     EmailNotVerifiedError,
+    LoginRateLimiter,
     NIFMismatchError,
     NIFValidationError,
+    RateLimitError,
     SecurityError,
     TenantAccessError,
     decode_access_token,
@@ -97,6 +101,75 @@ def _get_db_manager() -> DatabaseManager:
     manager = DatabaseManager(settings=settings)
     manager.init_db()
     return manager
+
+
+@st.cache_resource
+def _get_rate_limiter() -> LoginRateLimiter:
+    return LoginRateLimiter(max_attempts=5, window_seconds=900)
+
+
+def _build_demo_batch_zip(user: UserProfileRead) -> bytes:
+    """Create a 4-month demo ZIP (including a 2nd employer in April to showcase multi-payer)."""
+    year = datetime.now().year
+    samples = [
+        (
+            "01_enero.pdf",
+            "Tech Iberia Cloud S.L.",
+            "enero",
+            "3.200,00",
+            "206,40",
+            "18,00",
+            "576,00",
+            "2.417,60",
+        ),
+        (
+            "02_febrero.pdf",
+            "Tech Iberia Cloud S.L.",
+            "febrero",
+            "3.200,00",
+            "206,40",
+            "18,00",
+            "576,00",
+            "2.417,60",
+        ),
+        (
+            "03_marzo.pdf",
+            "Tech Iberia Cloud S.L.",
+            "marzo",
+            "3.200,00",
+            "206,40",
+            "18,00",
+            "576,00",
+            "2.417,60",
+        ),
+        (
+            "04_abril_nueva_empresa.pdf",
+            "FinTech Madrid S.A.",
+            "abril",
+            "3.600,00",
+            "232,20",
+            "14,00",
+            "504,00",
+            "2.863,80",
+        ),
+    ]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fname, comp, mname, gross, ss, rate, irpf_amt, net in samples:
+            pdf_bytes = _build_demo_payroll_pdf(
+                company=comp,
+                employee_name=user.full_name,
+                employee_nif=user.nif,
+                month_name=mname,
+                year=year,
+                gross=gross,
+                ss=ss,
+                irpf_rate=rate,
+                irpf_amount=irpf_amt,
+                net=net,
+            )
+            zf.writestr(fname, pdf_bytes)
+    return buf.getvalue()
 
 
 def _format_eur(amount: Decimal) -> str:
@@ -253,11 +326,32 @@ def _dispatch_verification_email(email: str, full_name: str, verification_token:
             )
         else:
             st.info(dispatch.detail)
-            st.markdown(
-                f"[✅ Verificar cuenta (modo local)]({dispatch.verification_url})"
-            )
+            st.markdown(f"[✅ Verificar cuenta (modo local)]({dispatch.verification_url})")
     except EmailDeliveryError as exc:
         st.error(f"Cuenta creada, pero no se pudo enviar el correo de verificación: {exc}")
+
+
+def _render_password_reset_screen(user_repo: UserRepository, reset_token: str) -> None:
+    st.subheader("🔑 Restablecer contraseña")
+    st.caption(
+        "Introduce tu nueva contraseña (mínimo 8 caracteres). Este enlace es de un solo uso."
+    )
+    with st.form("complete_reset_form"):
+        new_pwd = st.text_input("Nueva contraseña", type="password")
+        confirm_pwd = st.text_input("Confirmar nueva contraseña", type="password")
+        if st.form_submit_button("Guardar nueva contraseña", type="primary"):
+            if new_pwd != confirm_pwd:
+                st.error("Las contraseñas no coinciden.")
+            else:
+                try:
+                    updated = user_repo.reset_password_with_token(reset_token, new_pwd)
+                    st.query_params.clear()
+                    st.success(
+                        f"✅ Contraseña actualizada para **{updated.email}**. "
+                        "Ya puedes iniciar sesión con tu nueva contraseña."
+                    )
+                except (AuthenticationError, SecurityError) as exc:
+                    st.error(str(exc))
 
 
 def _render_auth_screen(user_repo: UserRepository) -> None:
@@ -268,10 +362,21 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
     )
     _handle_email_verification_link(user_repo)
 
+    raw_reset = st.query_params.get("reset_token")
+    if raw_reset:
+        reset_token = raw_reset if isinstance(raw_reset, str) else str(raw_reset)
+        _render_password_reset_screen(user_repo, reset_token)
+        if st.button("← Volver a Iniciar Sesión"):
+            st.query_params.clear()
+            st.rerun()
+        return
+
     col_left, col_right = st.columns([1.15, 1], gap="large")
 
     with col_left:
-        tab_login, tab_register = st.tabs(["🔐 Iniciar Sesión", "📝 Crear Cuenta"])
+        tab_login, tab_register, tab_reset = st.tabs(
+            ["🔐 Iniciar Sesión", "📝 Crear Cuenta", "🔑 Recuperar Clave"]
+        )
 
         with tab_login:
             with st.form("login_form"):
@@ -286,6 +391,8 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                         st.session_state["access_token"] = token
                         st.session_state.pop("pending_verification_email", None)
                         st.rerun()
+                    except RateLimitError as exc:
+                        st.error(f"🛡️ {exc}")
                     except EmailNotVerifiedError as exc:
                         st.session_state["pending_verification_email"] = email.strip().lower()
                         st.warning(str(exc))
@@ -354,6 +461,33 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                     first_err = exc.errors()[0]["msg"]
                     st.error(f"Datos inválidos: {first_err}")
 
+        with tab_reset, st.form("request_reset_form"):
+            reset_email = st.text_input("Correo de tu cuenta", placeholder="tu.nombre@empresa.es")
+            if st.form_submit_button(
+                "Enviar enlace de recuperación", type="primary", use_container_width=True
+            ):
+                req = user_repo.create_password_reset_request(reset_email)
+                # Always show anti-enumeration confirmation
+                st.success(
+                    "Si existe una cuenta asociada a ese correo, recibirás un enlace "
+                    "de un solo uso válido durante 30 minutos."
+                )
+                if req is not None:
+                    prof, rtoken = req
+                    try:
+                        dispatch = EmailService(settings=get_settings()).send_password_reset_email(
+                            recipient_email=str(prof.email),
+                            recipient_name=prof.full_name,
+                            reset_token=rtoken,
+                        )
+                        if not dispatch.sent:
+                            st.info(dispatch.detail)
+                            st.markdown(
+                                f"[🔑 Restablecer clave (modo local)]({dispatch.verification_url})"
+                            )
+                    except EmailDeliveryError as exc:
+                        st.error(str(exc))
+
     with col_right:
         st.subheader("Seguridad por Diseño (RGPD)")
         st.info(
@@ -411,7 +545,9 @@ def _render_dashboard(
     payrolls: list[PayrollRead],
     selected_year: int,
 ) -> None:
-    st.header(f"📊 Dashboard Fiscal — Ejercicio {selected_year}")
+    head_left, head_right = st.columns([3, 1])
+    head_left.header(f"📊 Dashboard Fiscal — Ejercicio {selected_year}")
+
     summary = compute_fiscal_summary(
         payrolls,
         year=selected_year,
@@ -419,11 +555,21 @@ def _render_dashboard(
         autonomous_region=user.autonomous_region,
     )
 
+    if payrolls:
+        report_pdf = generate_annual_fiscal_report_pdf(user, summary, payrolls)
+        head_right.download_button(
+            "📑 Informe Fiscal PDF",
+            data=report_pdf,
+            file_name=f"resumen_fiscal_{selected_year}_{mask_nif(user.nif)}.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+        )
+
     k1, k2, k3, k4 = st.columns(4)
     k1.metric(
         "Bruto Acumulado (YTD)",
         _format_eur(summary.total_gross),
-        f"{summary.payrolls_count} nóminas",
+        f"{summary.payrolls_count} nóminas · {summary.distinct_payers} pagador(es)",
     )
     k2.metric("Neto Percibido (YTD)", _format_eur(summary.total_net))
     k3.metric(
@@ -438,6 +584,22 @@ def _render_dashboard(
     )
 
     _render_traffic_light(summary)
+
+    if summary.multi_payer_alert:
+        st.warning(f"⚠️ **Alerta Multi-Pagador (Art. 96 LIRPF):** {summary.multi_payer_alert}")
+
+    if summary.recommended_remaining_irpf_rate is not None and summary.months_covered > 0:
+        filing_txt = (
+            "Obligado a presentar Renta"
+            if summary.renta_filing_required
+            else "Por debajo del umbral obligatorio"
+        )
+        rec_rem = f"{summary.recommended_remaining_irpf_rate:.2f}%"
+        st.info(
+            f"🎯 **Ajuste Modelo 145 (meses restantes):** para cuadrar tu Renta cerca de "
+            f"**0,00 €**, el tipo IRPF recomendado para los meses que quedan del año es "
+            f"**{rec_rem}** · Situación estimada: **{filing_txt}**."
+        )
 
     if not payrolls:
         st.info(
@@ -527,6 +689,34 @@ def _render_dashboard(
         )
         st.plotly_chart(fig_donut, use_container_width=True)
 
+    with st.expander(
+        "🧮 Simulador interactivo «Qué pasa si…» (Subida salarial, Bonus o Ajuste IRPF)"
+    ):
+        s1, s2, s3 = st.columns(3)
+        raise_pct = s1.slider("Subida / ajuste salarial (%)", -10.0, 40.0, 0.0, 1.0)
+        bonus_eur = s2.number_input(
+            "Bonus / variable anual (€)", min_value=0.0, max_value=50000.0, value=0.0, step=500.0
+        )
+        default_irpf = float(summary.effective_irpf_rate)
+        sim_irpf = s3.slider("Tipo IRPF aplicado (%)", 0.0, 47.0, min(47.0, default_irpf), 0.5)
+
+        sim = simulate_what_if_scenario(
+            summary,
+            salary_change_pct=Decimal(f"{raise_pct:.2f}"),
+            extra_bonus_eur=Decimal(f"{bonus_eur:.2f}"),
+            custom_irpf_rate_pct=Decimal(f"{sim_irpf:.2f}"),
+        )
+        r1, r2, r3, r4 = st.columns(4)
+        r1.metric("Bruto Simulado", _format_eur(sim.simulated_annual_gross))
+        r2.metric("Neto Anual Simulado", _format_eur(sim.simulated_annual_net))
+        r3.metric("Cuota LIRPF Estimada", _format_eur(sim.simulated_irpf_liability))
+        sim_prefix = "A devolver" if sim.simulated_renta_delta >= Decimal("0.00") else "A ingresar"
+        r4.metric(
+            "Resultado Renta Simulado",
+            f"{sim_prefix} {_format_eur(abs(sim.simulated_renta_delta))}",
+            sim.retention_label,
+        )
+
 
 def _render_upload_view(user: UserProfileRead, payroll_repo: PayrollRepository) -> None:
     settings = get_settings()
@@ -536,12 +726,12 @@ def _render_upload_view(user: UserProfileRead, payroll_repo: PayrollRepository) 
         "Cualquier documento cuyo titular no coincida será bloqueado automáticamente."
     )
 
-    with st.expander("🧪 Generar PDFs de demostración para probar el parser y la seguridad"):
+    with st.expander("🧪 Generar PDFs de demostración (individual o lote multi-mes)"):
         st.write(
-            "Descarga un PDF sintético en formato Sage español con tu propio NIF (caso válido) "
-            "o con un NIF ajeno (caso bloqueado por el motor antierror)."
+            "Descarga PDFs sintéticos en formato Sage español con tu propio NIF (caso válido), "
+            "con NIF ajeno (bloqueo antierror) o un lote ZIP de 4 meses con 2 pagadores."
         )
-        d1, d2 = st.columns(2)
+        d1, d2, d3 = st.columns(3)
         valid_pdf = _build_demo_payroll_pdf(
             company="Tech Iberia Cloud S.L.",
             employee_name=user.full_name,
@@ -567,27 +757,133 @@ def _render_upload_view(user: UserProfileRead, payroll_repo: PayrollRepository) 
             irpf_amount="448,00",
             net="2.171,40",
         )
+        batch_zip = _build_demo_batch_zip(user)
         d1.download_button(
-            "⬇️ Descargar PDF válido (tu NIF)",
+            "⬇️ PDF válido (tu NIF)",
             data=valid_pdf,
             file_name="nomina_demo_valida.pdf",
             mime="application/pdf",
             use_container_width=True,
         )
         d2.download_button(
-            "⬇️ Descargar PDF ajeno (test bloqueo NIF)",
+            "⬇️ PDF ajeno (test bloqueo)",
             data=invalid_pdf,
             file_name="nomina_demo_nif_ajeno.pdf",
             mime="application/pdf",
             use_container_width=True,
         )
+        d3.download_button(
+            "📦 ZIP 4 meses (2 pagadores)",
+            data=batch_zip,
+            file_name="lote_4_nominas_demo.zip",
+            mime="application/zip",
+            use_container_width=True,
+        )
 
-    uploaded = st.file_uploader(
-        "Selecciona tu nómina en PDF (Sage, A3Nom, Meta4, Workday o estándar ES)",
+    uploaded_files = st.file_uploader(
+        "Selecciona una o varias nóminas en PDF (Sage, A3Nom, Meta4, Workday o estándar ES)",
         type=["pdf"],
+        accept_multiple_files=True,
     )
-    if uploaded is None:
+    if not uploaded_files:
         return
+
+    if len(uploaded_files) > 1:
+        st.subheader(f"📦 Procesamiento por Lotes ({len(uploaded_files)} archivos)")
+        valid_payloads: list[PayrollCreate] = []
+        summary_rows: list[dict[str, str]] = []
+
+        for file_obj in uploaded_files:
+            raw_bytes = file_obj.getvalue()
+            if len(raw_bytes) > settings.max_upload_size_bytes:
+                summary_rows.append(
+                    {
+                        "Archivo": file_obj.name,
+                        "Estado": "❌ Supera tamaño máximo",
+                        "Periodo": "-",
+                        "Empresa": "-",
+                        "Neto": "-",
+                    }
+                )
+                continue
+            try:
+                parsed_item = parse_payroll_pdf(raw_bytes, filename=file_obj.name)
+                verified_item_nif = verify_document_nif_ownership(
+                    authenticated_user_nif=user.nif,
+                    extracted_document_nif=parsed_item.employee_nif,
+                )
+                valid_payloads.append(
+                    PayrollCreate(
+                        company_name=parsed_item.company_name,
+                        employee_nif=verified_item_nif,
+                        year=parsed_item.year,
+                        month=parsed_item.month,
+                        is_extra_pay=parsed_item.is_extra_pay,
+                        gross_salary=parsed_item.gross_salary,
+                        ss_contribution=parsed_item.ss_contribution,
+                        irpf_rate=parsed_item.irpf_rate,
+                        irpf_amount=parsed_item.irpf_amount,
+                        net_salary=parsed_item.net_salary,
+                        source_filename=parsed_item.source_filename,
+                        document_sha256=parsed_item.document_sha256,
+                    )
+                )
+                summary_rows.append(
+                    {
+                        "Archivo": file_obj.name,
+                        "Estado": f"✅ Válida ({parsed_item.detected_format})",
+                        "Periodo": f"{parsed_item.month:02d}/{parsed_item.year}",
+                        "Empresa": parsed_item.company_name,
+                        "Neto": _format_eur(parsed_item.net_salary),
+                    }
+                )
+            except NIFMismatchError:
+                summary_rows.append(
+                    {
+                        "Archivo": file_obj.name,
+                        "Estado": "🚨 Bloqueada (NIF ajeno)",
+                        "Periodo": "-",
+                        "Empresa": "-",
+                        "Neto": "-",
+                    }
+                )
+            except PayrollParseError as exc:
+                summary_rows.append(
+                    {
+                        "Archivo": file_obj.name,
+                        "Estado": f"❌ Error: {exc}",
+                        "Periodo": "-",
+                        "Empresa": "-",
+                        "Neto": "-",
+                    }
+                )
+
+        st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+
+        if valid_payloads and st.button(
+            f"💾 Guardar las {len(valid_payloads)} nóminas válidas en mi espacio seguro",
+            type="primary",
+            use_container_width=True,
+        ):
+            saved_count = 0
+            duplicate_count = 0
+            for item_payload in valid_payloads:
+                try:
+                    payroll_repo.create_for_user(
+                        user_id=user.user_id,
+                        authenticated_user_nif=user.nif,
+                        payload=item_payload,
+                    )
+                    saved_count += 1
+                except DuplicateRecordError:
+                    duplicate_count += 1
+            st.success(
+                f"Lote procesado: **{saved_count}** nóminas guardadas"
+                + (f" ({duplicate_count} duplicadas omitidas)." if duplicate_count else ".")
+            )
+        return
+
+    uploaded = uploaded_files[0]
 
     raw_bytes = uploaded.getvalue()
     if len(raw_bytes) > settings.max_upload_size_bytes:
@@ -902,7 +1198,11 @@ def main() -> None:
     _inject_custom_css()
 
     db_manager = _get_db_manager()
-    user_repo = UserRepository(db_manager, settings=get_settings())
+    user_repo = UserRepository(
+        db_manager,
+        settings=get_settings(),
+        rate_limiter=_get_rate_limiter(),
+    )
     payroll_repo = PayrollRepository(db_manager)
     admin_repo = AdminRepository(db_manager)
 

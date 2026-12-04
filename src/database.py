@@ -31,13 +31,17 @@ from src.security import (
     AdminAccessError,
     AuthenticationError,
     EmailNotVerifiedError,
+    LoginRateLimiter,
     SecurityError,
     TenantAccessError,
     create_access_token,
     create_email_verification_token,
+    create_password_reset_token,
     decode_email_verification_token,
+    decode_password_reset_token,
     hash_password,
     mask_nif,
+    password_hash_fingerprint,
     validate_spanish_nif,
     verify_document_nif_ownership,
     verify_password,
@@ -115,9 +119,15 @@ class DatabaseManager:
 class UserRepository:
     """Tenant profile persistence and local JWT authentication service."""
 
-    def __init__(self, db_manager: DatabaseManager, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        db_manager: DatabaseManager,
+        settings: Settings | None = None,
+        rate_limiter: LoginRateLimiter | None = None,
+    ) -> None:
         self._db = db_manager
         self._settings = settings or get_settings()
+        self._rate_limiter = rate_limiter or LoginRateLimiter()
 
     def register_user(self, payload: UserRegisterSchema) -> RegistrationResult:
         """Register a new user with validated NIF/NIE and email verification workflow."""
@@ -221,12 +231,15 @@ class UserRepository:
         return profile, token
 
     def authenticate_user(self, email: str, password: str) -> tuple[UserProfileRead, str]:
-        """Verify email/password credentials, enforce email verification, and mint a JWT."""
+        """Verify credentials with brute-force rate limiting, check verification, and mint JWT."""
         normalized_email = email.lower().strip()
+        self._rate_limiter.check_allowed(normalized_email)
+
         with self._db.session() as session:
             stmt = select(UserProfile).where(UserProfile.email == normalized_email)
             user = session.scalar(stmt)
             if user is None or not verify_password(password, user.password_hash):
+                self._rate_limiter.record_failure(normalized_email)
                 raise AuthenticationError("Correo electrónico o contraseña incorrectos.")
 
             if self._settings.require_email_verification and not user.is_email_verified:
@@ -242,6 +255,7 @@ class UserRepository:
 
             profile = UserProfileRead.model_validate(user)
 
+        self._rate_limiter.record_success(normalized_email)
         token = create_access_token(
             user_id=profile.user_id,
             email=str(profile.email),
@@ -250,6 +264,56 @@ class UserRepository:
             settings=self._settings,
         )
         return profile, token
+
+    def create_password_reset_request(self, email: str) -> tuple[UserProfileRead, str] | None:
+        """Issue a single-use password reset token if email exists (None for anti-enumeration)."""
+        normalized_email = email.lower().strip()
+        with self._db.session() as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.email == normalized_email))
+            if user is None:
+                return None
+            profile = UserProfileRead.model_validate(user)
+            pwd_hash = user.password_hash
+
+        token = create_password_reset_token(
+            user_id=profile.user_id,
+            email=str(profile.email),
+            password_hash=pwd_hash,
+            settings=self._settings,
+        )
+        return profile, token
+
+    def reset_password_with_token(self, token: str, new_password: str) -> UserProfileRead:
+        """Verify single-use reset token (checking pwd_fp) and rotate the user's password."""
+        claims = decode_password_reset_token(token, settings=self._settings)
+        new_hash = hash_password(new_password)
+
+        with self._db.session(tenant_user_id=claims.user_id) as session:
+            user = session.scalar(
+                select(UserProfile).where(
+                    UserProfile.user_id == claims.user_id,
+                    UserProfile.email == claims.email,
+                )
+            )
+            if user is None:
+                raise AuthenticationError("La cuenta asociada a este enlace ya no existe.")
+            if password_hash_fingerprint(user.password_hash) != claims.password_fingerprint:
+                raise AuthenticationError(
+                    "Este enlace de recuperación ya fue utilizado o invalidado. Solicita uno nuevo."
+                )
+
+            user.password_hash = new_hash
+            self._rate_limiter.record_success(claims.email)
+            session.add(
+                AuditLog(
+                    actor_user_id=user.user_id,
+                    action="PASSWORD_RESET",
+                    target_user_id=user.user_id,
+                    details="Password rotated via stateless single-use reset token",
+                )
+            )
+            session.flush()
+            return UserProfileRead.model_validate(user)
 
     def delete_own_account(self, user_id: UUID) -> None:
         """Permanently erase a user's own account and cascaded payrolls (Art. 17 RGPD)."""

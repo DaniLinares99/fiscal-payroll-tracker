@@ -1,0 +1,236 @@
+"""Executive Annual Fiscal Summary PDF generator (for tax advisors & personal Renta archive)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from fpdf import FPDF, XPos, YPos
+
+from src.models import FiscalSummary, PayrollRead, UserProfileRead
+from src.security import mask_nif
+
+_MONTH_NAMES: dict[int, str] = {
+    1: "Enero",
+    2: "Febrero",
+    3: "Marzo",
+    4: "Abril",
+    5: "Mayo",
+    6: "Junio",
+    7: "Julio",
+    8: "Agosto",
+    9: "Septiembre",
+    10: "Octubre",
+    11: "Noviembre",
+    12: "Diciembre",
+}
+
+
+def _safe_latin1(text: str) -> str:
+    """Convert text safely for built-in Helvetica PDF fonts (replacing € and unsupported chars)."""
+    replaced = (
+        text.replace("€", "EUR")
+        .replace("\u2014", "-")
+        .replace("\u2013", "-")
+        .replace("≤", "<=")
+    )
+    return replaced.encode("latin-1", errors="replace").decode("latin-1")
+
+
+def _fmt_eur(amount: Decimal) -> str:
+    formatted = f"{amount:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{formatted} EUR"
+
+
+def generate_annual_fiscal_report_pdf(
+    user: UserProfileRead,
+    summary: FiscalSummary,
+    payrolls: Sequence[PayrollRead],
+) -> bytes:
+    """Render an executive Spanish annual IRPF & SS fiscal report PDF in memory."""
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    # Header banner
+    pdf.set_fill_color(15, 23, 42)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 15)
+    pdf.cell(
+        0,
+        12,
+        _safe_latin1(f"  FISCAL PAYROLL TRACKER - RESUMEN FISCAL {summary.year}"),
+        fill=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.ln(4)
+
+    # Taxpayer metadata (masked NIF for privacy-by-design)
+    pdf.set_text_color(30, 41, 59)
+    pdf.set_font("Helvetica", "", 10)
+    generated_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    pdf.cell(
+        0,
+        6,
+        _safe_latin1(
+            f"Titular: {user.full_name}  |  NIF/NIE (enmascarado): {mask_nif(user.nif)}  |  "
+            f"Comunidad Autonoma: {summary.autonomous_region}"
+        ),
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.cell(
+        0,
+        6,
+        _safe_latin1(
+            f"Pagas anuales: {user.annual_payments}  |  "
+            f"Pagadores detectados: {summary.distinct_payers}  |  Generado: {generated_at}"
+        ),
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.ln(4)
+
+    # Section 1: YTD KPIs
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_fill_color(241, 245, 249)
+    pdf.cell(
+        0,
+        8,
+        "  1. Acumulados Year-To-Date (YTD)",
+        fill=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.ln(2)
+    pdf.set_font("Helvetica", "", 10)
+    kpi_rows = [
+        ("Total Devengado (Salario Bruto YTD)", _fmt_eur(summary.total_gross)),
+        ("Aportaciones Seguridad Social Trabajador", _fmt_eur(summary.total_ss)),
+        (
+            "Rendimiento Neto del Trabajo Previo (Bruto - SS)",
+            _fmt_eur(summary.net_work_income_pre_reductions),
+        ),
+        ("IRPF Retenido Acumulado", _fmt_eur(summary.total_irpf)),
+        ("Tipo Medio Efectivo de Retencion IRPF", f"{summary.effective_irpf_rate:.2f}%"),
+        ("Liquido Total Percibido (Salario Neto YTD)", _fmt_eur(summary.total_net)),
+    ]
+    for label, value in kpi_rows:
+        pdf.cell(125, 7, _safe_latin1(label), border="B")
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(
+            0, 7, _safe_latin1(value), border="B", align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT
+        )
+        pdf.set_font("Helvetica", "", 10)
+
+    pdf.ln(5)
+
+    # Section 2: Renta Projection & Traffic Light
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(
+        0,
+        8,
+        _safe_latin1(f"  2. Proyeccion Anual LIRPF ({summary.autonomous_region})"),
+        fill=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.ln(2)
+    pdf.set_font("Helvetica", "", 10)
+    delta_label = "A devolver" if summary.projected_renta_delta >= Decimal("0.00") else "A ingresar"
+    proj_rows = [
+        ("Bruto Anual Proyectado", _fmt_eur(summary.projected_annual_gross)),
+        ("Cotizaciones SS Anuales Proyectadas", _fmt_eur(summary.projected_annual_ss)),
+        ("IRPF Retenido Anual Proyectado", _fmt_eur(summary.projected_annual_irpf_withheld)),
+        ("Cuota Integra Estimada LIRPF", _fmt_eur(summary.estimated_annual_irpf_liability)),
+        (
+            "Resultado Estimado Declaracion de la Renta",
+            f"{delta_label}: {_fmt_eur(abs(summary.projected_renta_delta))}",
+        ),
+        (
+            "Estado del Semaforo de Retencion",
+            f"[{summary.retention_status.value}] {summary.retention_label}",
+        ),
+        (
+            "Obligacion Estimada de Presentar Renta (Art. 96)",
+            "Si (supera umbral aplicable)"
+            if summary.renta_filing_required
+            else "No obligatoria segun proyeccion",
+        ),
+    ]
+    if summary.recommended_remaining_irpf_rate is not None:
+        proj_rows.append(
+            (
+                "Tipo IRPF Recomendado para Meses Restantes",
+                f"{summary.recommended_remaining_irpf_rate:.2f}%",
+            )
+        )
+    for label, value in proj_rows:
+        pdf.cell(125, 7, _safe_latin1(label), border="B")
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(
+            0, 7, _safe_latin1(value), border="B", align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT
+        )
+        pdf.set_font("Helvetica", "", 10)
+
+    if summary.multi_payer_alert:
+        pdf.ln(2)
+        pdf.set_font("Helvetica", "I", 9)
+        pdf.multi_cell(0, 5, _safe_latin1(f"Aviso Multi-Pagador: {summary.multi_payer_alert}"))
+
+    pdf.ln(5)
+
+    # Section 3: Monthly Payroll Detail Table
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(
+        0,
+        8,
+        "  3. Detalle Mensual de Nominas Registradas",
+        fill=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.ln(2)
+
+    col_widths = [30, 52, 27, 25, 28, 28]
+    headers = ["Periodo", "Empresa", "Bruto", "SS", "IRPF", "Neto"]
+    pdf.set_font("Helvetica", "B", 9)
+    for width, header in zip(col_widths, headers, strict=True):
+        pdf.cell(width, 7, header, border=1, align="C")
+    pdf.ln()
+
+    pdf.set_font("Helvetica", "", 8.5)
+    for p in payrolls:
+        period_str = f"{_MONTH_NAMES.get(p.month, str(p.month))[:3]} {p.year}"
+        if p.is_extra_pay:
+            period_str += " (Ext)"
+        company_trunc = p.company_name[:26] + ("..." if len(p.company_name) > 26 else "")
+        values = [
+            period_str,
+            company_trunc,
+            _fmt_eur(p.gross_salary),
+            _fmt_eur(p.ss_contribution),
+            f"{_fmt_eur(p.irpf_amount)} ({p.irpf_rate:.1f}%)",
+            _fmt_eur(p.net_salary),
+        ]
+        aligns = ["L", "L", "R", "R", "R", "R"]
+        for width, val, align in zip(col_widths, values, aligns, strict=True):
+            pdf.cell(width, 6.5, _safe_latin1(val), border=1, align=align)
+        pdf.ln()
+
+    pdf.ln(6)
+    pdf.set_font("Helvetica", "I", 8)
+    pdf.set_text_color(100, 116, 139)
+    pdf.multi_cell(
+        0,
+        4.5,
+        _safe_latin1(
+            "Aviso legal: Documento orientativo generado por Fiscal Payroll Tracker basado en la "
+            "escala estatal + autonomica de referencia de la LIRPF (Art. 19, 20, 57 y 96). No "
+            "sustituye al borrador oficial de Renta Web (AEAT) ni al asesoramiento profesional."
+        ),
+    )
+
+    return bytes(pdf.output())

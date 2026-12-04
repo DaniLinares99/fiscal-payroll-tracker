@@ -6,8 +6,10 @@ import hashlib
 import hmac
 import re
 import secrets
+from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from typing import Any
 from uuid import UUID
 
@@ -60,6 +62,18 @@ class AdminAccessError(SecurityError):
     """Raised when a non-admin user attempts to access RGPD administration endpoints."""
 
 
+class RateLimitError(AuthenticationError):
+    """Raised when too many failed authentication attempts occur in a short window."""
+
+    def __init__(self, retry_after_seconds: int) -> None:
+        self.retry_after_seconds = retry_after_seconds
+        minutes = max(1, (retry_after_seconds + 59) // 60)
+        super().__init__(
+            f"Demasiados intentos fallidos de inicio de sesión. "
+            f"Por seguridad, inténtalo de nuevo en ~{minutes} min."
+        )
+
+
 class TenantAccessError(SecurityError):
     """Raised when a tenant attempts to access or mutate another tenant's resource."""
 
@@ -84,6 +98,68 @@ class EmailVerificationPayload:
     email: str
     issued_at: datetime
     expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PasswordResetPayload:
+    """Validated JWT claims for a stateless single-use password reset link."""
+
+    user_id: UUID
+    email: str
+    password_fingerprint: str
+    issued_at: datetime
+    expires_at: datetime
+
+
+class LoginRateLimiter:
+    """Thread-safe sliding-window brute-force protection for authentication attempts."""
+
+    def __init__(self, *, max_attempts: int = 5, window_seconds: int = 900) -> None:
+        self._max_attempts = max_attempts
+        self._window_seconds = window_seconds
+        self._attempts: dict[str, deque[datetime]] = {}
+        self._lock = Lock()
+
+    def _prune(self, key: str, now: datetime) -> deque[datetime]:
+        bucket = self._attempts.setdefault(key, deque())
+        cutoff = now - timedelta(seconds=self._window_seconds)
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        return bucket
+
+    def check_allowed(self, identifier: str, *, now: datetime | None = None) -> None:
+        """Raise RateLimitError if the identifier has exhausted failed attempts."""
+        key = identifier.lower().strip()
+        ts = now or datetime.now(UTC)
+        with self._lock:
+            bucket = self._prune(key, ts)
+            if len(bucket) >= self._max_attempts:
+                oldest = bucket[0]
+                retry_after = int(
+                    max(
+                        1.0, (oldest + timedelta(seconds=self._window_seconds) - ts).total_seconds()
+                    )
+                )
+                raise RateLimitError(retry_after_seconds=retry_after)
+
+    def record_failure(self, identifier: str, *, now: datetime | None = None) -> None:
+        """Record a failed login attempt for the identifier."""
+        key = identifier.lower().strip()
+        ts = now or datetime.now(UTC)
+        with self._lock:
+            bucket = self._prune(key, ts)
+            bucket.append(ts)
+
+    def record_success(self, identifier: str) -> None:
+        """Clear failed login history after successful authentication."""
+        key = identifier.lower().strip()
+        with self._lock:
+            self._attempts.pop(key, None)
+
+
+def password_hash_fingerprint(password_hash: str) -> str:
+    """Return a short non-reversible fingerprint used to invalidate reset links after change."""
+    return hashlib.sha256(password_hash.encode("utf-8")).hexdigest()[:16]
 
 
 def normalize_nif(raw_nif: str) -> str:
@@ -312,6 +388,62 @@ def decode_email_verification_token(
     except (jwt.PyJWTError, ValueError, KeyError) as exc:
         raise AuthenticationError(
             "El enlace de verificación es inválido o ha expirado. Solicita uno nuevo."
+        ) from exc
+
+
+def create_password_reset_token(
+    user_id: UUID,
+    email: str,
+    password_hash: str,
+    *,
+    settings: Settings | None = None,
+    expires_delta: timedelta | None = None,
+) -> str:
+    """Issue a signed, stateless single-use password reset JWT (30-min default)."""
+    cfg = settings or get_settings()
+    now = datetime.now(UTC)
+    expire = now + (expires_delta or timedelta(minutes=30))
+
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "email": email.lower().strip(),
+        "pwd_fp": password_hash_fingerprint(password_hash),
+        "purpose": "password_reset",
+        "iat": int(now.timestamp()),
+        "exp": int(expire.timestamp()),
+        "iss": "fiscal-payroll-tracker",
+        "aud": "password-reset",
+    }
+    return jwt.encode(payload, cfg.jwt_secret_key, algorithm=cfg.jwt_algorithm)
+
+
+def decode_password_reset_token(
+    token: str,
+    *,
+    settings: Settings | None = None,
+) -> PasswordResetPayload:
+    """Verify and decode a single-use password reset JWT."""
+    cfg = settings or get_settings()
+    try:
+        decoded: dict[str, Any] = jwt.decode(
+            token,
+            cfg.jwt_secret_key,
+            algorithms=[cfg.jwt_algorithm],
+            audience="password-reset",
+            options={"require": ["sub", "email", "pwd_fp", "purpose", "exp", "iat"]},
+        )
+        if decoded.get("purpose") != "password_reset":
+            raise AuthenticationError("El enlace de recuperación no es válido.")
+        return PasswordResetPayload(
+            user_id=UUID(str(decoded["sub"])),
+            email=str(decoded["email"]).lower().strip(),
+            password_fingerprint=str(decoded["pwd_fp"]),
+            issued_at=datetime.fromtimestamp(int(decoded["iat"]), tz=UTC),
+            expires_at=datetime.fromtimestamp(int(decoded["exp"]), tz=UTC),
+        )
+    except (jwt.PyJWTError, ValueError, KeyError) as exc:
+        raise AuthenticationError(
+            "El enlace de recuperación es inválido o ha expirado. Solicita uno nuevo."
         ) from exc
 
 

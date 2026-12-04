@@ -25,6 +25,7 @@ from src.security import (
     EmailNotVerifiedError,
     NIFMismatchError,
     NIFValidationError,
+    RateLimitError,
     SecurityError,
     TenantAccessError,
     create_access_token,
@@ -411,6 +412,56 @@ def test_rgpd_admin_panel_data_minimization_and_erasure(
     )
     user_repo.delete_own_account(user_self.profile.user_id)
     assert user_repo.get_by_id(user_self.profile.user_id) is None
+
+
+def test_login_rate_limiter_and_single_use_password_reset(
+    isolated_db: tuple[
+        DatabaseManager, UserRepository, PayrollRepository, AdminRepository, Settings
+    ],
+) -> None:
+    _, user_repo, _, _, settings = isolated_db
+
+    reg = user_repo.register_user(
+        UserRegisterSchema(
+            email="resetme@empresa.es",
+            password="OldPassword123!",
+            full_name="Reset User",
+            nif="12345678Z",
+        )
+    )
+    assert reg.verification_token is not None
+    user_repo.verify_email_token(reg.verification_token)
+
+    # Anti-enumeration: unknown email returns None
+    assert user_repo.create_password_reset_request("nobody@empresa.es") is None
+
+    # 5 failed logins trigger brute-force RateLimitError on the 6th attempt
+    for _ in range(5):
+        with pytest.raises(AuthenticationError):
+            user_repo.authenticate_user("resetme@empresa.es", "WrongPassword!")
+    with pytest.raises(RateLimitError):
+        user_repo.authenticate_user("resetme@empresa.es", "OldPassword123!")
+
+    # Single-use password reset rotates password, clears lockout, and invalidates replay
+    req = user_repo.create_password_reset_request("resetme@empresa.es")
+    assert req is not None
+    prof, reset_token = req
+    dispatch = EmailService(settings=settings).send_password_reset_email(
+        recipient_email=str(prof.email),
+        recipient_name=prof.full_name,
+        reset_token=reset_token,
+    )
+    assert "?reset_token=" in dispatch.verification_url
+
+    user_repo.reset_password_with_token(reset_token, "BrandNewPass456!")
+
+    # Replaying the exact same reset token MUST fail (pwd_fp changed!)
+    with pytest.raises(AuthenticationError):
+        user_repo.reset_password_with_token(reset_token, "ThirdPass789!")
+
+    # New password works immediately and lockout was cleared
+    authed, _ = user_repo.authenticate_user("resetme@empresa.es", "BrandNewPass456!")
+    assert authed.user_id == reg.profile.user_id
 
 
 def test_settings_postgres_scheme_normalization() -> None:
