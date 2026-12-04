@@ -191,3 +191,39 @@ def test_parse_errors_on_empty_or_incomplete_payloads() -> None:
         parse_payroll_pdf(b"")
 
     assert detect_payroll_format("Recibo genérico sin ERP") == "Estándar ES"
+
+
+def test_parse_multipage_tabular_corporate_spanish_payroll() -> None:
+    """Verify tabular layout with next-line Total Devengado, Descuento IRPF, and SS totals."""
+    tabular_text = """
+     Empresa   CLOUD IBERIA CORP SL Trabajador GARCIA LOPEZ, ANA
+     C.I.F.    B12345678                Código     010001 / 001 N.I.F. 12345678Z
+     Periodo de liquidación Del 01 al 30 de Noviembre de 2026 Total días cotizados 30
+     Concepto                     Unidades    Valor Base Devengado      A Deducir
+     SALARIO BASE                    30,00       80,00     2.400,00
+     PAGA EXTRA NAVIDAD              30,00       80,00     2.400,00
+     SEGURO MÉDICO*                   1,00       50,00        50,00
+     Rdto Especie valoración                                              50,00
+     Ing. a cuenta trabajadores                                           12,50
+     Descuento IRPF                 25,00%     4.800,00                  1.200,00
+       Base Dineraria IRPF Base Ingreso a Cuenta       Total Devengado Total Deducciones
+            4.800,00      50,00                            4.850,00      1.572,50
+                                                         Total Líquido   3.277,50
+                                              Aportación del trabajador Aportación de la empresa
+                                              Base  %  Aportación Base % Aportación
+     Grupo Cotización    01 Contingencias Comunes 4.500,00 4,70 211,50 4.500,00 23,60 1.062,00
+                                    Totales              310,00          1.450,00
+    """
+    parsed = parse_payroll_text(tabular_text, source_filename="noviembre_2026.pdf")
+
+    assert parsed.company_name == "CLOUD IBERIA CORP SL"
+    assert parsed.employee_nif == "12345678Z"
+    assert parsed.month == 11
+    assert parsed.year == 2026
+    assert parsed.is_extra_pay is False
+    assert parsed.gross_salary == Decimal("4850.00")
+    assert parsed.ss_contribution == Decimal("310.00")
+    assert parsed.irpf_rate == Decimal("25.00")
+    assert parsed.irpf_amount == Decimal("1212.50")  # 1200.00 + 12.50 ingreso a cuenta
+    assert parsed.net_salary == Decimal("3277.50")
+    assert any("50.00" in w for w in parsed.warnings)

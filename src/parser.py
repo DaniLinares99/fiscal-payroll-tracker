@@ -163,10 +163,11 @@ def extract_company_name(text: str) -> str:
     """Extract employer Razón Social / Empresa from payroll header text."""
     patterns = [
         r"(?:RAZ[ÓO]N\s+SOCIAL|EMPRESA|EMPLEADOR|COMPA[ÑN][ÍI]A)\s*[:\-]\s*([^\n]+)",
+        r"^[ \t]*(?:RAZ[ÓO]N\s+SOCIAL|EMPRESA)\s+([^\n]+)",
         r"(?:EMPRESA|RAZ[ÓO]N\s+SOCIAL)\s*\n\s*([^\n]+)",
     ]
     for pattern in patterns:
-        match = re.search(pattern, text, flags=re.IGNORECASE)
+        match = re.search(pattern, text, flags=re.IGNORECASE | re.MULTILINE)
         if match:
             raw_company = match.group(1).strip()
             # Trim trailing inline metadata columns (CIF, NIF, CCC, Domicilio, Trabajador)
@@ -183,7 +184,7 @@ def extract_company_name(text: str) -> str:
 
 def extract_period(text: str) -> tuple[int, int, bool]:
     """Extract (month, year, is_extra_pay) from Spanish payroll date expressions."""
-    is_extra_pay = bool(
+    has_extra_keyword = bool(
         re.search(
             r"\b(?:PAGA\s+EXTRA(?:ORDINARIA)?|GRATIFICACI[ÓO]N\s+EXTRAORDINARIA|"
             r"EXTRA\s+(?:VERANO|NAVIDAD|JUNIO|DICIEMBRE))\b",
@@ -191,6 +192,10 @@ def extract_period(text: str) -> tuple[int, int, bool]:
             flags=re.IGNORECASE,
         )
     )
+    has_regular_base_salary = bool(
+        re.search(r"^\s*SALARIO\s+BASE\b", text, flags=re.IGNORECASE | re.MULTILINE)
+    )
+    is_extra_pay = has_extra_keyword and not has_regular_base_salary
 
     month_names = "|".join(sorted(_SPANISH_MONTHS.keys(), key=len, reverse=True))
 
@@ -241,6 +246,27 @@ def _match_first_amount(text: str, patterns: list[str]) -> Decimal | None:
     return None
 
 
+def _extract_tabular_gross(text: str) -> Decimal | None:
+    """Extract Total Devengado when labels sit on a header line above the monetary values row.
+
+    Common in Spanish corporate ERP templates (e.g. Meta4 / ADP / Oracle Spain):
+        Base Dineraria IRPF  Base Ingreso a Cuenta  Total Devengado  Total Deducciones
+                                                        9.111,56         3.252,93
+    """
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for idx, line in enumerate(lines[:-1]):
+        upper = line.upper()
+        if "TOTAL DEVENGADO" in upper or "TOTAL DEVENGOS" in upper:
+            next_line = lines[idx + 1]
+            tokens = re.findall(_MONEY_TOKEN, next_line)
+            if not tokens:
+                continue
+            if "TOTAL DEDUCCIONES" in upper and len(tokens) >= 2:
+                return abs(parse_spanish_amount(tokens[-2]))
+            return abs(parse_spanish_amount(tokens[0]))
+    return None
+
+
 def _extract_ss_contribution(text: str) -> Decimal:
     """Extract total worker Social Security contributions, falling back to summing components."""
     total_patterns = [
@@ -248,6 +274,7 @@ def _extract_ss_contribution(text: str) -> Decimal:
         rf"(?:APORTACIONES\s+(?:DEL\s+TRABAJADOR\s+)?(?:A\s+LAS?\s+)?(?:COTIZACIONES\s+A\s+LA\s+)?SEGURIDAD\s+SOCIAL)\s*[:\-]?\s*({_MONEY_TOKEN})",
         rf"(?:TOTAL\s+COTIZACIONES\s+S\.?S\.?|TOTAL\s+SEGURIDAD\s+SOCIAL|SEGURIDAD\s+SOCIAL\s+TRABAJADOR|DEDUCCI[ÓO]N\s+S\.?S\.?)\s*[:\-]?\s*({_MONEY_TOKEN})",
         rf"(?:S\.?S\.?\s+TRABAJADOR|CUOTA\s+OBRERA\s+S\.?S\.?)\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"APORTACI[ÓO]N\s+DEL\s+TRABAJADOR[\s\S]{{0,1200}}?\bTOTALES\b\s+({_MONEY_TOKEN})",
     ]
     direct = _match_first_amount(text, total_patterns)
     if direct is not None:
@@ -275,30 +302,47 @@ def _extract_irpf(text: str, gross_salary: Decimal) -> tuple[Decimal, Decimal, l
     """Extract (irpf_rate_percent, irpf_amount_eur, warnings)."""
     warnings: list[str] = []
 
-    # Combined line: "Retención IRPF 18,50% ... 555,00 €" or "I.R.P.F.  3.000,00  18,50%  555,00"
-    combined_patterns = [
-        rf"(?:RETENCI[ÓO]N\s+I\.?R\.?P\.?F\.?|IMPUESTO\s+SOBRE\s+LA\s+RENTA(?:\s*\(I\.?R\.?P\.?F\.?\))?|I\.?R\.?P\.?F\.?)"
-        rf"[^\n]{{0,50}}?(\d{{1,2}}(?:[.,]\d{{1,2}})?)\s*%[^\n]{{0,25}}?({_MONEY_TOKEN})",
-        rf"(?:RETENCI[ÓO]N\s+I\.?R\.?P\.?F\.?|I\.?R\.?P\.?F\.?)\s*\((\d{{1,2}}(?:[.,]\d{{1,2}})?)\s*%\)\s*[:\-]?\s*({_MONEY_TOKEN})",
-    ]
-    for pattern in combined_patterns:
-        match = re.search(pattern, text, flags=re.IGNORECASE)
-        if match:
-            matched_rate = abs(parse_spanish_amount(match.group(1)))
-            matched_amount = abs(parse_spanish_amount(match.group(2)))
-            if matched_rate <= Decimal("60.00"):
-                return matched_rate, matched_amount, warnings
+    # Optional in-kind IRPF on-account withholding ("Ing. a cuenta trabajadores  14,62")
+    in_kind_irpf = _match_first_amount(
+        text,
+        [
+            rf"(?:ING\.?\s+A\s+CUENTA\s+TRABAJADORES?|INGRESO\s+A\s+CUENTA\s+TRABAJADORES?)"
+            rf"\s*[:\-]?\s*({_MONEY_TOKEN})",
+        ],
+    ) or Decimal("0.00")
+
+    # Combined line with rate + base + cuota OR rate + cuota:
+    # e.g. "Descuento IRPF  29,25%  8.879,32  2.597,20" -> rate=29.25, amount=2597.20
+    # e.g. "Retención IRPF (18,50%): 555,00 EUR"      -> rate=18.50, amount=555.00
+    combined_line_re = re.compile(
+        r"(?:DESCUENTO\s+I\.?R\.?P\.?F\.?|RETENCI[ÓO]N\s+I\.?R\.?P\.?F\.?|"
+        r"IMPUESTO\s+SOBRE\s+LA\s+RENTA(?:\s*\(I\.?R\.?P\.?F\.?\))?|I\.?R\.?P\.?F\.?)"
+        r"[^\n]{0,50}?\(?(\d{1,2}(?:[.,]\d{1,2})?)\s*%\)?([^\n]*)",
+        flags=re.IGNORECASE,
+    )
+    for match in combined_line_re.finditer(text):
+        matched_rate = abs(parse_spanish_amount(match.group(1)))
+        trailing_tokens = re.findall(_MONEY_TOKEN, match.group(2))
+        if trailing_tokens and matched_rate <= Decimal("60.00"):
+            # When both base and cuota appear after the %, the cuota is the last number on the line.
+            matched_amount = abs(parse_spanish_amount(trailing_tokens[-1]))
+            total_irpf = (matched_amount + in_kind_irpf).quantize(
+                _TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+            return matched_rate, total_irpf, warnings
 
     # Separate extraction fallback
     rate_patterns = [
         r"(?:TIPO\s+(?:DE\s+)?(?:RETENCI[ÓO]N\s+)?I\.?R\.?P\.?F\.?|%\s*I\.?R\.?P\.?F\.?|I\.?R\.?P\.?F\.?\s*\(?%\)?)\s*[:\-]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%?",
     ]
     amount_patterns = [
-        rf"(?:RETENCI[ÓO]N\s+I\.?R\.?P\.?F\.?|CUOTA\s+I\.?R\.?P\.?F\.?|IMPORTE\s+I\.?R\.?P\.?F\.?|DEDUCCI[ÓO]N\s+I\.?R\.?P\.?F\.?)\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"(?:DESCUENTO\s+I\.?R\.?P\.?F\.?|RETENCI[ÓO]N\s+I\.?R\.?P\.?F\.?|CUOTA\s+I\.?R\.?P\.?F\.?|IMPORTE\s+I\.?R\.?P\.?F\.?|DEDUCCI[ÓO]N\s+I\.?R\.?P\.?F\.?)\s*[:\-]?\s*({_MONEY_TOKEN})",
         rf"(?:IMPUESTO\s+SOBRE\s+LA\s+RENTA(?:\s+DE\s+LAS\s+PERSONAS\s+F[ÍI]SICAS)?)\s*[:\-]?\s*({_MONEY_TOKEN})",
     ]
     rate = _match_first_amount(text, rate_patterns)
     amount = _match_first_amount(text, amount_patterns)
+    if amount is not None and in_kind_irpf > Decimal("0.00"):
+        amount = (amount + in_kind_irpf).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
 
     if amount is not None and rate is None:
         if gross_salary > Decimal("0.00"):
@@ -346,6 +390,8 @@ def parse_payroll_text(
     ]
     gross_salary = _match_first_amount(text, gross_patterns)
     if gross_salary is None:
+        gross_salary = _extract_tabular_gross(text)
+    if gross_salary is None:
         raise PayrollParseError("No se encontró el campo 'Total Devengado' (Salario Bruto).")
 
     ss_contribution = _extract_ss_contribution(text)
@@ -355,6 +401,7 @@ def parse_payroll_text(
         rf"L[ÍI]QUIDO\s+TOTAL\s+A\s+PERCIBIR(?:\s*\(A\s*-\s*B\))?\s*[:\-]?\s*({_MONEY_TOKEN})",
         rf"TOTAL\s+L[ÍI]QUIDO\s+A\s+PERCIBIR\s*[:\-]?\s*({_MONEY_TOKEN})",
         rf"L[ÍI]QUIDO\s+A\s+PERCIBIR\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"TOTAL\s+L[ÍI]QUIDO\s*[:\-]?\s*({_MONEY_TOKEN})",
         rf"(?:SALARIO\s+NETO|TOTAL\s+NETO|IMPORTE\s+NETO|NET\s+PAY)\s*[:\-]?\s*({_MONEY_TOKEN})",
     ]
     net_salary = _match_first_amount(text, net_patterns)
