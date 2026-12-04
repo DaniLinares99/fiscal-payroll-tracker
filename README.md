@@ -21,7 +21,7 @@ Construida bajo principios de **arquitectura limpia**, **tipado estricto (`mypy 
 | **🔒 Aislamiento Multi-Tenant (RLS)** | Cada entidad (`user_profiles`, `payrolls`) queda vinculada a un `user_id` UUID inmutable. PostgreSQL aplica **Row Level Security (`FORCE ROW LEVEL SECURITY`)** mediante `auth.uid() = user_id` y triggers que impiden modificar `user_id`. |
 | **🛡️ Validación Cruzada Antierror** | Algoritmo oficial **módulo 23** para NIF/NIE español. Al subir un PDF, el extractor inspecciona el NIF/NIE del documento (ignorando el CIF empresarial) y **bloquea la subida** si no coincide con el titular autenticado. |
 | **📄 Extractor Multi-ERP (`parser.py`)** | Motor basado en `pdfplumber` y regex deterministas compatible con **Sage**, **A3Nom**, **Meta4**, **Workday** y el recibo oficial español. Sanitización estricta de importes (`2.450,50 €` → `Decimal("2450.50")`) y verificación aritmética. |
-| **📊 Motor Fiscal LIRPF (`engine.py`)** | Acumulados **Year-To-Date (YTD)** en `Decimal`, tipo medio efectivo `(IRPF / Bruto) * 100`, rendimiento neto previo (`Bruto - SS`), escala progresiva IRPF con Art. 19, Art. 20 y mínimo personal (5.550 €), y **Semáforo de Retención** (`🟢 Verde / 🟡 Ámbar / 🔴 Rojo`). |
+| **📊 Motor Fiscal LIRPF (`engine.py`)** | Acumulados **Year-To-Date (YTD)** en `Decimal`, tipo medio efectivo `(IRPF / Bruto) * 100`, rendimiento neto previo (`Bruto - SS`), escalas estatal + autonómicas (Madrid, Cataluña, Andalucía, C. Valenciana, Galicia y Referencia) con Art. 19, Art. 20 y mínimo personal (5.550 €), y **Semáforo de Retención** (`🟢 Verde / 🟡 Ámbar / 🔴 Rojo`). |
 | **🖥️ Dashboard SaaS (`app.py`)** | Interfaz interactiva en Streamlit con sesiones **JWT**, generador integrado de PDFs de demostración (válido y con NIF ajeno para auditar el bloqueo), KPIs anuales, gráficos **Plotly** y exportación CSV aislada por tenant. |
 
 ---
@@ -189,19 +189,11 @@ Diseñada para mantener **cumplimiento RGPD (servidores en la UE)**, HTTPS autom
 
 #### 2. Desplegar el Contenedor en Render (o Fly.io)
 
-**En Render:**
-1. Crea un nuevo **Web Service** conectado a tu repositorio GitHub.
-2. Selecciona **Runtime: Docker**, Dockerfile Path: `docker/Dockerfile` y Docker Context: `.`.
-3. Selecciona región **Frankfurt (EU Central)** y plan **Starter (7 $/mes)**.
-4. Configura las variables de entorno secretas:
-   ```env
-   APP_ENV=production
-   DATABASE_URL=postgresql+psycopg://postgres:<PASSWORD>@db.<PROJECT_REF>.supabase.co:5432/postgres?sslmode=require
-   JWT_SECRET_KEY=<genera 64 bytes con secrets.token_urlsafe(64)>
-   AUTH_PROVIDER=local
-   ```
-   *(Para delegar la autenticación a Supabase GoTrue, establece `AUTH_PROVIDER=supabase` junto con `SUPABASE_URL`, `SUPABASE_ANON_KEY` y `SUPABASE_JWT_SECRET`.)*
-5. Render expondrá automáticamente HTTPS sobre el puerto `8501` validando `/_stcore/health`.
+**En Render (1 clic con Blueprint `render.yaml`):**
+1. En Render, selecciona **New + → Blueprint** y conecta `DaniLinares99/fiscal-payroll-tracker`.
+2. Render detectará automáticamente [`render.yaml`](render.yaml) (Docker, región **Frankfurt UE**, healthcheck `/_stcore/health` y generación automática de `JWT_SECRET_KEY`).
+3. Cuando solicite `DATABASE_URL`, pega la cadena **Session Pooler (IPv4)** de Supabase (`postgresql+psycopg://postgres.<PROJECT_REF>:<PASSWORD>@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=require`).
+4. Pulsa **Apply** y en ~3 minutos tendrás tu SaaS pública en HTTPS. *(Para 0 cold-starts en producción, cambia `plan: free` a `plan: starter` — 7 $/mes).*
 
 **Alternativa en Fly.io (CLI):**
 ```powershell

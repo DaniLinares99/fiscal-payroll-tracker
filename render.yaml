@@ -1,0 +1,27 @@
+# ==============================================================================
+# Render Infrastructure-as-Code Blueprint — Fiscal Payroll Tracker
+# Deploy on Render (EU Frankfurt) connected to Supabase Managed PostgreSQL + RLS
+# ==============================================================================
+services:
+  - type: web
+    name: fiscal-payroll-tracker
+    runtime: docker
+    dockerfilePath: ./docker/Dockerfile
+    dockerContext: .
+    region: frankfurt
+    plan: free
+    healthCheckPath: /_stcore/health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AUTH_PROVIDER
+        value: local
+      - key: JWT_ALGORITHM
+        value: HS256
+      - key: JWT_ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "60"
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false # Paste your Supabase Session Pooler URI (postgresql+psycopg://...)

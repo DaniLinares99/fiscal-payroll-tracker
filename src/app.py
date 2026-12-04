@@ -320,7 +320,7 @@ def _render_traffic_light(summary: FiscalSummary) -> None:
             <div style="font-size: 0.88rem; opacity: 0.9;">
                 <strong>Proyección anual:</strong> Bruto {proj_gross}
                 &nbsp;|&nbsp; IRPF retenido proyectado {proj_irpf}
-                &nbsp;|&nbsp; Cuota estimada LIRPF {est_liab}
+                &nbsp;|&nbsp; Cuota estimada LIRPF ({summary.autonomous_region}) {est_liab}
                 &nbsp;|&nbsp; <strong>Resultado estimado: {delta_prefix} {delta_abs}</strong>
                 (Tipo efectivo actual: {eff_rate} vs. recomendado: {rec_rate})
             </div>
@@ -340,6 +340,7 @@ def _render_dashboard(
         payrolls,
         year=selected_year,
         annual_payments=user.annual_payments,
+        autonomous_region=user.autonomous_region,
     )
 
     k1, k2, k3, k4 = st.columns(4)

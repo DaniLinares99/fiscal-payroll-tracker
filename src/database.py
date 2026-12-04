@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import Engine, create_engine, event, select, text
 from sqlalchemy.exc import IntegrityError
@@ -110,8 +110,10 @@ class UserRepository:
 
     def register_user(self, payload: UserRegisterSchema) -> tuple[UserProfileRead, str]:
         """Register a new user with validated NIF/NIE and return (profile, access_token)."""
+        new_user_id = uuid4()
         pwd_hash = hash_password(payload.password)
         user = UserProfile(
+            user_id=new_user_id,
             email=str(payload.email).lower().strip(),
             password_hash=pwd_hash,
             full_name=payload.full_name.strip(),
@@ -120,7 +122,7 @@ class UserRepository:
             autonomous_region=payload.autonomous_region,
         )
         try:
-            with self._db.session() as session:
+            with self._db.session(tenant_user_id=new_user_id) as session:
                 session.add(user)
                 session.flush()
                 profile = UserProfileRead.model_validate(user)

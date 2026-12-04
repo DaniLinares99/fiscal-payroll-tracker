@@ -232,6 +232,7 @@ class FiscalSummary(BaseModel):
     """Year-To-Date fiscal aggregation and end-of-year IRPF projection."""
 
     year: int
+    autonomous_region: str = "Estatal (Referencia)"
     payrolls_count: int
     months_covered: int
     total_gross: Decimal

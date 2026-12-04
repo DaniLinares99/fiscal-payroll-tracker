@@ -155,3 +155,26 @@ def test_fourteen_payments_projection_includes_extra_pays() -> None:
     assert summary_12.projected_annual_gross == Decimal("30000.00")
     assert summary_14.projected_annual_gross == Decimal("35000.00")
     assert summary_14.estimated_annual_irpf_liability > summary_12.estimated_annual_irpf_liability
+
+
+def test_autonomous_region_brackets_affect_irpf_liability() -> None:
+    gross = Decimal("45000.00")
+    ss = Decimal("2902.50")
+
+    madrid = estimate_annual_irpf_liability(gross, ss, autonomous_region="Madrid")
+    estatal = estimate_annual_irpf_liability(gross, ss, autonomous_region="Estatal (Referencia)")
+    cataluna = estimate_annual_irpf_liability(gross, ss, autonomous_region="Cataluña")
+
+    assert madrid < estatal < cataluna
+
+    payrolls = [
+        _make_payroll(month=1, gross="3750.00", ss="241.88", irpf_amount="750.00", net="2758.12")
+    ]
+    summary_madrid = compute_fiscal_summary(payrolls, year=2025, autonomous_region="Madrid")
+    summary_cat = compute_fiscal_summary(payrolls, year=2025, autonomous_region="Cataluña")
+
+    assert summary_madrid.autonomous_region == "Madrid"
+    assert summary_cat.autonomous_region == "Cataluña"
+    assert (
+        summary_madrid.estimated_annual_irpf_liability < summary_cat.estimated_annual_irpf_liability
+    )

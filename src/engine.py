@@ -10,9 +10,10 @@ from src.models import FiscalSummary, PayrollRead, RetentionStatus
 _TWO_PLACES = Decimal("0.01")
 _HUNDRED = Decimal("100")
 
-# AEAT Reference General + Autonomic Combined Progressive IRPF Scale (Spain)
-# Each tuple represents (upper_bound_eur | None, marginal_rate_fraction)
-SPANISH_IRPF_BRACKETS: tuple[tuple[Decimal | None, Decimal], ...] = (
+TaxBrackets = tuple[tuple[Decimal | None, Decimal], ...]
+
+# AEAT Combined Reference Scale (Estatal + Autonómica de Referencia, 50/50)
+SPANISH_IRPF_BRACKETS: TaxBrackets = (
     (Decimal("12450.00"), Decimal("0.19")),
     (Decimal("20200.00"), Decimal("0.24")),
     (Decimal("35200.00"), Decimal("0.30")),
@@ -20,6 +21,74 @@ SPANISH_IRPF_BRACKETS: tuple[tuple[Decimal | None, Decimal], ...] = (
     (Decimal("300000.00"), Decimal("0.45")),
     (None, Decimal("0.47")),
 )
+
+# Escala General Estatal (Art. 63 LIRPF — común para régimen general)
+STATE_IRPF_BRACKETS: TaxBrackets = (
+    (Decimal("12450.00"), Decimal("0.095")),
+    (Decimal("20200.00"), Decimal("0.120")),
+    (Decimal("35200.00"), Decimal("0.150")),
+    (Decimal("60000.00"), Decimal("0.185")),
+    (Decimal("300000.00"), Decimal("0.225")),
+    (None, Decimal("0.245")),
+)
+
+# Escalas Autonómicas de referencia (España — tramos autonómicos vigentes)
+AUTONOMIC_IRPF_BRACKETS: dict[str, TaxBrackets] = {
+    "Estatal (Referencia)": (
+        (Decimal("12450.00"), Decimal("0.095")),
+        (Decimal("20200.00"), Decimal("0.120")),
+        (Decimal("35200.00"), Decimal("0.150")),
+        (Decimal("60000.00"), Decimal("0.185")),
+        (Decimal("300000.00"), Decimal("0.225")),
+        (None, Decimal("0.225")),
+    ),
+    "Madrid": (
+        (Decimal("13362.22"), Decimal("0.085")),
+        (Decimal("19004.63"), Decimal("0.107")),
+        (Decimal("35425.68"), Decimal("0.128")),
+        (Decimal("57320.40"), Decimal("0.174")),
+        (None, Decimal("0.205")),
+    ),
+    "Cataluña": (
+        (Decimal("12450.00"), Decimal("0.105")),
+        (Decimal("17707.20"), Decimal("0.120")),
+        (Decimal("21000.00"), Decimal("0.140")),
+        (Decimal("33007.20"), Decimal("0.150")),
+        (Decimal("53407.20"), Decimal("0.188")),
+        (Decimal("90000.00"), Decimal("0.215")),
+        (Decimal("120000.00"), Decimal("0.235")),
+        (Decimal("175000.00"), Decimal("0.245")),
+        (None, Decimal("0.255")),
+    ),
+    "Andalucía": (
+        (Decimal("13000.00"), Decimal("0.095")),
+        (Decimal("21100.00"), Decimal("0.120")),
+        (Decimal("35200.00"), Decimal("0.150")),
+        (Decimal("60000.00"), Decimal("0.185")),
+        (None, Decimal("0.225")),
+    ),
+    "Comunidad Valenciana": (
+        (Decimal("12000.00"), Decimal("0.090")),
+        (Decimal("22000.00"), Decimal("0.120")),
+        (Decimal("32000.00"), Decimal("0.150")),
+        (Decimal("42000.00"), Decimal("0.175")),
+        (Decimal("52000.00"), Decimal("0.200")),
+        (Decimal("65000.00"), Decimal("0.225")),
+        (Decimal("80000.00"), Decimal("0.250")),
+        (Decimal("120000.00"), Decimal("0.265")),
+        (Decimal("140000.00"), Decimal("0.275")),
+        (Decimal("175000.00"), Decimal("0.285")),
+        (None, Decimal("0.295")),
+    ),
+    "Galicia": (
+        (Decimal("12985.35"), Decimal("0.090")),
+        (Decimal("21068.60"), Decimal("0.1165")),
+        (Decimal("35200.00"), Decimal("0.149")),
+        (Decimal("47600.00"), Decimal("0.184")),
+        (Decimal("60000.00"), Decimal("0.214")),
+        (None, Decimal("0.225")),
+    ),
+}
 
 # Statutory LIRPF parameters (general taxpayer, single, < 65 years)
 GENERAL_WORK_EXPENSES_DEDUCTION = Decimal("2000.00")  # Art. 19.2.f LIRPF
@@ -41,15 +110,18 @@ def _quantize(value: Decimal) -> Decimal:
     return value.quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
 
 
-def compute_progressive_irpf_quota(base_amount: Decimal) -> Decimal:
-    """Apply the Spanish progressive IRPF tax scale to a non-negative taxable base."""
+def compute_progressive_irpf_quota(
+    base_amount: Decimal,
+    brackets: TaxBrackets = SPANISH_IRPF_BRACKETS,
+) -> Decimal:
+    """Apply a progressive IRPF bracket table to a non-negative taxable base."""
     if base_amount <= Decimal("0.00"):
         return Decimal("0.00")
 
     quota = Decimal("0.00")
     lower_bound = Decimal("0.00")
 
-    for upper_bound, marginal_rate in SPANISH_IRPF_BRACKETS:
+    for upper_bound, marginal_rate in brackets:
         if upper_bound is None:
             taxable_slice = base_amount - lower_bound
             if taxable_slice > Decimal("0.00"):
@@ -83,14 +155,16 @@ def compute_art20_work_reduction(net_work_income_after_expenses: Decimal) -> Dec
 def estimate_annual_irpf_liability(
     annual_gross: Decimal,
     annual_ss: Decimal,
+    *,
+    autonomous_region: str = "Estatal (Referencia)",
 ) -> Decimal:
-    """Estimate total annual Spanish IRPF liability (cuota íntegra) for a salaried worker.
+    """Estimate total annual Spanish IRPF liability (cuota íntegra estatal + autonómica).
 
     Pipeline (LIRPF):
       1. Rendimiento neto previo = Bruto - Cotizaciones SS
       2. Gastos deducibles generales (Art. 19.2.f) = 2.000,00 €
       3. Reducción rendimientos del trabajo (Art. 20) si aplica
-      4. Cuota íntegra = Escala(Base Liquidable) - Escala(Mínimo Personal 5.550 €)
+      4. Cuota íntegra = Cuota Estatal + Cuota Autonómica (descontando Mínimo Personal 5.550 €)
     """
     if annual_gross <= Decimal("0.00"):
         return Decimal("0.00")
@@ -100,9 +174,22 @@ def estimate_annual_irpf_liability(
     art20_reduction = compute_art20_work_reduction(rendimiento_neto)
     base_liquidable = max(Decimal("0.00"), rendimiento_neto - art20_reduction)
 
-    gross_quota = compute_progressive_irpf_quota(base_liquidable)
-    minimum_quota = compute_progressive_irpf_quota(min(base_liquidable, PERSONAL_MINIMUM_ALLOWANCE))
-    return _quantize(max(Decimal("0.00"), gross_quota - minimum_quota))
+    autonomic_brackets = AUTONOMIC_IRPF_BRACKETS.get(
+        autonomous_region, AUTONOMIC_IRPF_BRACKETS["Estatal (Referencia)"]
+    )
+    min_base = min(base_liquidable, PERSONAL_MINIMUM_ALLOWANCE)
+
+    state_quota = max(
+        Decimal("0.00"),
+        compute_progressive_irpf_quota(base_liquidable, STATE_IRPF_BRACKETS)
+        - compute_progressive_irpf_quota(min_base, STATE_IRPF_BRACKETS),
+    )
+    autonomic_quota = max(
+        Decimal("0.00"),
+        compute_progressive_irpf_quota(base_liquidable, autonomic_brackets)
+        - compute_progressive_irpf_quota(min_base, autonomic_brackets),
+    )
+    return _quantize(state_quota + autonomic_quota)
 
 
 def evaluate_retention_traffic_light(
@@ -165,6 +252,7 @@ def compute_fiscal_summary(
     *,
     year: int,
     annual_payments: int = 12,
+    autonomous_region: str = "Estatal (Referencia)",
 ) -> FiscalSummary:
     """Compute YTD fiscal totals, effective IRPF rate, and end-of-year Renta projection."""
     year_payrolls = [p for p in payrolls if p.year == year]
@@ -173,6 +261,7 @@ def compute_fiscal_summary(
     if payrolls_count == 0:
         return FiscalSummary(
             year=year,
+            autonomous_region=autonomous_region,
             payrolls_count=0,
             months_covered=0,
             total_gross=Decimal("0.00"),
@@ -272,6 +361,7 @@ def compute_fiscal_summary(
     estimated_liability = estimate_annual_irpf_liability(
         annual_gross=projected_annual_gross,
         annual_ss=projected_annual_ss,
+        autonomous_region=autonomous_region,
     )
     projected_rate_needed = (
         _quantize((estimated_liability / projected_annual_gross) * _HUNDRED)
@@ -287,6 +377,7 @@ def compute_fiscal_summary(
 
     return FiscalSummary(
         year=year,
+        autonomous_region=autonomous_region,
         payrolls_count=payrolls_count,
         months_covered=distinct_months,
         total_gross=total_gross,
