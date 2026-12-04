@@ -48,6 +48,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --uid 10001 --gid appgroup --shell /usr/sbin/nologin --create-home appuser
 
 COPY --from=builder /opt/venv /opt/venv
+COPY --chown=appuser:appgroup .streamlit/ ./.streamlit/
 COPY --chown=appuser:appgroup src/ ./src/
 COPY --chown=appuser:appgroup migrations/ ./migrations/
 COPY --chown=appuser:appgroup pyproject.toml ./

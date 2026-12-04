@@ -48,6 +48,24 @@ CREATE POLICY audit_logs_admin_policy
         EXISTS (
             SELECT 1
             FROM public.user_profiles up
-            WHERE up.user_id = auth.uid() AND up.role = 'admin'
+            WHERE up.user_id = (SELECT auth.uid()) AND up.role = 'admin'
         )
     );
+
+-- 3. Harden trigger function search_path and optimize RLS policies (Supabase Advisor lints)
+ALTER FUNCTION public.set_updated_at() SET search_path = '';
+ALTER FUNCTION public.prevent_user_id_mutation() SET search_path = '';
+
+DROP POLICY IF EXISTS user_profile_isolation_policy ON public.user_profiles;
+CREATE POLICY user_profile_isolation_policy
+    ON public.user_profiles
+    FOR ALL
+    USING ((SELECT auth.uid()) = user_id)
+    WITH CHECK ((SELECT auth.uid()) = user_id);
+
+DROP POLICY IF EXISTS user_isolation_policy ON public.payrolls;
+CREATE POLICY user_isolation_policy
+    ON public.payrolls
+    FOR ALL
+    USING ((SELECT auth.uid()) = user_id)
+    WITH CHECK ((SELECT auth.uid()) = user_id);

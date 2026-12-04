@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import sys
 import zipfile
@@ -244,11 +245,253 @@ def _build_demo_payroll_pdf(
     return bytes(raw_output)
 
 
+@st.cache_data(show_spinner=False)
+def _load_login_hero_data_uri() -> str:
+    """Load the bespoke FinTech login hero artwork as an inline base64 data URI."""
+    asset_path = Path(__file__).resolve().parent / "assets" / "login_hero.jpg"
+    if not asset_path.is_file():
+        return ""
+    encoded = base64.b64encode(asset_path.read_bytes()).decode("ascii")
+    return f"data:image/jpeg;base64,{encoded}"
+
+
 def _inject_custom_css() -> None:
     st.markdown(
         """
         <style>
-        .block-container { padding-top: 1.5rem; padding-bottom: 2rem; }
+        #MainMenu, footer, [data-testid="stDecoration"] { visibility: hidden; }
+        header[data-testid="stHeader"] { background: transparent; }
+
+        [data-testid="stAppViewContainer"] {
+            background:
+                radial-gradient(
+                    900px circle at 12% 10%,
+                    rgba(16, 185, 129, 0.13),
+                    transparent 55%
+                ),
+                radial-gradient(
+                    760px circle at 88% 85%,
+                    rgba(59, 130, 246, 0.12),
+                    transparent 55%
+                ),
+                #0B1120;
+        }
+
+        [data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #0F172A 0%, #0B1120 100%);
+            border-right: 1px solid rgba(148, 163, 184, 0.12);
+        }
+
+        .block-container {
+            padding-top: 1.4rem;
+            padding-bottom: 2.2rem;
+            max-width: 1280px;
+        }
+
+        /* Brand & Hero Showcase */
+        .brand-eyebrow {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.45rem;
+            padding: 0.3rem 0.8rem;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #34D399;
+            background: rgba(16, 185, 129, 0.12);
+            border: 1px solid rgba(16, 185, 129, 0.28);
+            margin-bottom: 0.85rem;
+        }
+        .brand-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #10B981;
+            box-shadow: 0 0 10px #10B981;
+            display: inline-block;
+        }
+        .brand-header-row {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            margin-bottom: 0.55rem;
+        }
+        .brand-logo-mark {
+            width: 42px;
+            height: 42px;
+            border-radius: 12px;
+            background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(6, 78, 59, 0.4));
+            border: 1px solid rgba(16, 185, 129, 0.42);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            box-shadow: 0 8px 24px -6px rgba(16, 185, 129, 0.35);
+        }
+        .brand-title {
+            font-size: 2.05rem;
+            font-weight: 800;
+            letter-spacing: -0.03em;
+            line-height: 1.15;
+            background: linear-gradient(135deg, #F8FAFC 25%, #A7F3D0 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin: 0;
+        }
+        .brand-subtitle {
+            color: #94A3B8;
+            font-size: 0.98rem;
+            line-height: 1.55;
+            margin: 0 0 1.25rem 0;
+            max-width: 560px;
+        }
+        .hero-visual-frame {
+            position: relative;
+            border-radius: 18px;
+            overflow: hidden;
+            border: 1px solid rgba(16, 185, 129, 0.24);
+            background: #0D1526;
+            box-shadow:
+                0 24px 50px -16px rgba(0, 0, 0, 0.65),
+                0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+            margin-bottom: 1rem;
+        }
+        .hero-visual-frame img {
+            width: 100%;
+            height: auto;
+            display: block;
+            object-fit: cover;
+        }
+        .hero-strip {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            gap: 0.5rem;
+            padding: 0.65rem 1rem;
+            background: rgba(11, 17, 32, 0.88);
+            border-top: 1px solid rgba(148, 163, 184, 0.14);
+            font-size: 0.78rem;
+            color: #CBD5E1;
+        }
+        .hero-strip-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            font-weight: 600;
+        }
+        .hero-strip-accent { color: #34D399; }
+
+        .feature-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.7rem;
+            margin-top: 0.25rem;
+        }
+        .feature-card {
+            background: rgba(17, 24, 39, 0.72);
+            border: 1px solid rgba(148, 163, 184, 0.14);
+            border-radius: 13px;
+            padding: 0.8rem 0.85rem;
+            backdrop-filter: blur(8px);
+        }
+        .feature-card-title {
+            font-size: 0.82rem;
+            font-weight: 700;
+            color: #F1F5F9;
+            margin-bottom: 0.25rem;
+        }
+        .feature-card-desc {
+            font-size: 0.75rem;
+            line-height: 1.4;
+            color: #94A3B8;
+        }
+
+        /* Auth Panel */
+        .auth-panel-header {
+            background: linear-gradient(
+                135deg,
+                rgba(17, 24, 39, 0.92),
+                rgba(15, 23, 42, 0.78)
+            );
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            border-radius: 16px;
+            padding: 1.1rem 1.25rem;
+            margin-bottom: 0.9rem;
+        }
+        .auth-panel-title {
+            font-size: 1.25rem;
+            font-weight: 700;
+            color: #F8FAFC;
+            margin: 0 0 0.2rem 0;
+        }
+        .auth-panel-sub {
+            font-size: 0.85rem;
+            color: #94A3B8;
+            margin: 0;
+        }
+        .auth-trust-footer {
+            margin-top: 0.9rem;
+            padding: 0.75rem 1rem;
+            border-radius: 12px;
+            background: rgba(15, 23, 42, 0.55);
+            border: 1px solid rgba(148, 163, 184, 0.12);
+            font-size: 0.76rem;
+            color: #94A3B8;
+            text-align: center;
+            line-height: 1.45;
+        }
+
+        /* Form & Tab Polish */
+        [data-testid="stForm"] {
+            background: rgba(17, 24, 39, 0.78);
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            border-radius: 16px;
+            padding: 1.25rem 1.25rem 1rem 1.25rem;
+            box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.55);
+        }
+        .stTabs [data-baseweb="tab-list"] {
+            gap: 0.4rem;
+            background: rgba(15, 23, 42, 0.7);
+            padding: 0.3rem;
+            border-radius: 12px;
+            border: 1px solid rgba(148, 163, 184, 0.14);
+        }
+        .stTabs [data-baseweb="tab"] {
+            border-radius: 9px;
+            padding: 0.45rem 0.9rem;
+            font-weight: 600;
+            font-size: 0.86rem;
+        }
+        .stTabs [aria-selected="true"] {
+            background: rgba(16, 185, 129, 0.16) !important;
+            color: #34D399 !important;
+        }
+        .stTabs [data-baseweb="tab-highlight"] {
+            background-color: #10B981 !important;
+        }
+        button[kind="primary"],
+        button[kind="primaryFormSubmit"],
+        [data-testid="stFormSubmitButton"] button[kind="primary"],
+        [data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"] {
+            background: linear-gradient(135deg, #10B981 0%, #059669 100%) !important;
+            color: #022C22 !important;
+            font-weight: 700 !important;
+            border: 1px solid rgba(52, 211, 153, 0.45) !important;
+            border-radius: 10px !important;
+            box-shadow: 0 8px 20px -8px rgba(16, 185, 129, 0.55);
+            transition: transform 0.15s ease, box-shadow 0.15s ease;
+        }
+        button[kind="primary"]:hover,
+        button[kind="primaryFormSubmit"]:hover,
+        [data-testid="stFormSubmitButton"] button[kind="primary"]:hover,
+        [data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"]:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 12px 24px -8px rgba(16, 185, 129, 0.7);
+        }
+
+        /* Dashboard Badges & Traffic Light */
         .security-pill {
             display: inline-block;
             padding: 0.25rem 0.7rem;
@@ -256,7 +499,7 @@ def _inject_custom_css() -> None:
             font-size: 0.8rem;
             font-weight: 600;
             background: rgba(16, 185, 129, 0.14);
-            color: #10b981;
+            color: #34D399;
             border: 1px solid rgba(16, 185, 129, 0.35);
             margin-bottom: 0.5rem;
         }
@@ -269,6 +512,11 @@ def _inject_custom_css() -> None:
         .traffic-green { background: rgba(16, 185, 129, 0.10); border-color: #10b981; }
         .traffic-amber { background: rgba(245, 158, 11, 0.12); border-color: #f59e0b; }
         .traffic-red   { background: rgba(239, 68, 68, 0.12);  border-color: #ef4444; }
+
+        @media (max-width: 900px) {
+            .feature-grid { grid-template-columns: 1fr; }
+            .brand-title { font-size: 1.65rem; }
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -354,36 +602,121 @@ def _render_password_reset_screen(user_repo: UserRepository, reset_token: str) -
                     st.error(str(exc))
 
 
-def _render_auth_screen(user_repo: UserRepository) -> None:
-    st.title("💼 Fiscal Payroll Tracker")
-    st.caption(
-        "Plataforma SaaS multi-tenant para procesamiento seguro de nóminas españolas "
-        "y seguimiento fiscal de IRPF y Seguridad Social."
+def _render_brand_showcase() -> None:
+    """Render the FinTech brand hero column with bespoke glassmorphism artwork."""
+    hero_uri = _load_login_hero_data_uri()
+    logo_svg = (
+        '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" '
+        'xmlns="http://www.w3.org/2000/svg">'
+        '<path d="M12 2L4 5.5V11.2C4 16.5 7.4 21.2 12 22.5C16.6 21.2 20 16.5 20 11.2V5.5L12 2Z" '
+        'stroke="#34D399" stroke-width="1.9" stroke-linejoin="round"/>'
+        '<path d="M8.5 13.8L11 11.3L13 13.1L16 9.5" '
+        'stroke="#34D399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
+        "</svg>"
     )
+    hero_img_html = (
+        f'<img src="{hero_uri}" alt="Fiscal Payroll Tracker FinTech Analytics" />'
+        if hero_uri
+        else ""
+    )
+
+    st.markdown(
+        f"""
+        <div class="brand-eyebrow">
+            <span class="brand-dot"></span>
+            RGPD · MULTI-TENANT RLS · LIRPF ESPAÑA
+        </div>
+        <div class="brand-header-row">
+            <div class="brand-logo-mark">{logo_svg}</div>
+            <h1 class="brand-title">Fiscal Payroll Tracker</h1>
+        </div>
+        <p class="brand-subtitle">
+            Control inteligente de nóminas españolas, proyección real de Renta por Comunidad
+            Autónoma y aislamiento bancario por titular.
+        </p>
+        <div class="hero-visual-frame">
+            {hero_img_html}
+            <div class="hero-strip">
+                <span class="hero-strip-item">
+                    <span class="hero-strip-accent">●</span> PostgreSQL RLS Activo
+                </span>
+                <span class="hero-strip-item">
+                    <span class="hero-strip-accent">●</span> 18 Escalas CCAA LIRPF
+                </span>
+                <span class="hero-strip-item">
+                    <span class="hero-strip-accent">●</span> Bloqueo NIF/NIE Ajeno
+                </span>
+            </div>
+        </div>
+        <div class="feature-grid">
+            <div class="feature-card">
+                <div class="feature-card-title">🔒 Aislamiento Total</div>
+                <div class="feature-card-desc">
+                    Cada nómina queda ligada a tu UUID inmutable con Row Level Security.
+                </div>
+            </div>
+            <div class="feature-card">
+                <div class="feature-card-title">🛡️ Antierror NIF/NIE</div>
+                <div class="feature-card-desc">
+                    Validación módulo 23 que rechaza PDFs de terceros antes de guardar.
+                </div>
+            </div>
+            <div class="feature-card">
+                <div class="feature-card-title">📊 Semáforo IRPF</div>
+                <div class="feature-card-desc">
+                    Ajuste Modelo 145, alerta Art. 96 multi-pagador e informe PDF anual.
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_auth_screen(user_repo: UserRepository) -> None:
     _handle_email_verification_link(user_repo)
 
     raw_reset = st.query_params.get("reset_token")
     if raw_reset:
         reset_token = raw_reset if isinstance(raw_reset, str) else str(raw_reset)
-        _render_password_reset_screen(user_repo, reset_token)
-        if st.button("← Volver a Iniciar Sesión"):
-            st.query_params.clear()
-            st.rerun()
+        col_brand, col_reset = st.columns([1.15, 0.95], gap="large")
+        with col_brand:
+            _render_brand_showcase()
+        with col_reset:
+            _render_password_reset_screen(user_repo, reset_token)
+            if st.button("← Volver a Iniciar Sesión", use_container_width=True):
+                st.query_params.clear()
+                st.rerun()
         return
 
-    col_left, col_right = st.columns([1.15, 1], gap="large")
+    col_brand, col_auth = st.columns([1.18, 0.95], gap="large")
 
-    with col_left:
+    with col_brand:
+        _render_brand_showcase()
+
+    with col_auth:
+        st.markdown(
+            """
+            <div class="auth-panel-header">
+                <div class="auth-panel-title">Acceso a tu espacio fiscal</div>
+                <p class="auth-panel-sub">
+                    Inicia sesión con tu cuenta verificada o crea un entorno aislado en segundos.
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
         tab_login, tab_register, tab_reset = st.tabs(
-            ["🔐 Iniciar Sesión", "📝 Crear Cuenta", "🔑 Recuperar Clave"]
+            ["Iniciar Sesión", "Crear Cuenta", "Recuperar Clave"]
         )
 
         with tab_login:
             with st.form("login_form"):
                 email = st.text_input("Correo electrónico", placeholder="tu.nombre@empresa.es")
-                password = st.text_input("Contraseña", type="password")
+                password = st.text_input("Contraseña", type="password", placeholder="••••••••")
                 submitted = st.form_submit_button(
-                    "Entrar", type="primary", use_container_width=True
+                    "Entrar en mi espacio seguro", type="primary", use_container_width=True
                 )
                 if submitted:
                     try:
@@ -422,7 +755,9 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                 placeholder="12345678Z o X1234567L",
                 help="Se usará para verificar que solo subes tus propias nóminas.",
             )
-            reg_password = st.text_input("Contraseña (mínimo 8 caracteres)", type="password")
+            reg_password = st.text_input(
+                "Contraseña (mínimo 8 caracteres)", type="password", placeholder="••••••••"
+            )
             c1, c2 = st.columns(2)
             with c1:
                 annual_payments = st.selectbox("Pagas anuales", options=[12, 14], index=0)
@@ -488,17 +823,14 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                     except EmailDeliveryError as exc:
                         st.error(str(exc))
 
-    with col_right:
-        st.subheader("Seguridad por Diseño (RGPD)")
-        st.info(
-            "- **Aislamiento Multi-Tenant (RLS):** Cada nómina está ligada a un `user_id` "
-            "UUID inmutable y protegida con Row Level Security en PostgreSQL.\n"
-            "- **Verificación de Correo por Enlace Firmado:** Activación obligatoria con token "
-            "JWT de un solo propósito antes de acceder.\n"
-            "- **Validación Cruzada de NIF/NIE:** Bloquea automáticamente PDFs que no pertenezcan "
-            "al titular autenticado.\n"
-            "- **Derecho al Olvido (Art. 17 RGPD):** Borrado permanente en cascada de perfil "
-            "y nóminas disponible en cualquier momento."
+        st.markdown(
+            """
+            <div class="auth-trust-footer">
+                🔐 Cifrado TLS · Sesiones JWT firmadas · Protección fuerza bruta ·
+                Derecho al olvido permanente (Art. 17 RGPD)
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
 
 
