@@ -1,0 +1,282 @@
+"""Security primitives: Spanish NIF/NIE validation, cross-check, password KDF, and JWT."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import httpx
+import jwt
+
+from src.config import Settings, get_settings
+
+_NIF_CONTROL_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
+_NIE_PREFIX_MAP = {"X": "0", "Y": "1", "Z": "2"}
+_NIF_PATTERN = re.compile(r"^(?:[0-9]{8}|[XYZ][0-9]{7})[A-Z]$")
+
+
+class SecurityError(Exception):
+    """Base exception for authentication, authorization, and identity errors."""
+
+
+class NIFValidationError(SecurityError):
+    """Raised when a Spanish NIF/NIE fails structural or checksum validation."""
+
+
+class NIFMismatchError(SecurityError):
+    """Raised when a payroll document's NIF does not match the authenticated user's NIF."""
+
+    def __init__(
+        self,
+        expected_nif: str,
+        found_nif: str | None,
+        message: str | None = None,
+    ) -> None:
+        self.expected_nif = expected_nif
+        self.found_nif = found_nif
+        default_msg = (
+            f"Validación de seguridad fallida: el NIF/NIE del documento "
+            f"({found_nif or 'no encontrado'}) no coincide con tu NIF/NIE registrado "
+            f"({expected_nif}). Subida bloqueada para proteger tus datos fiscales."
+        )
+        super().__init__(message or default_msg)
+
+
+class AuthenticationError(SecurityError):
+    """Raised when credentials or JWT tokens are invalid or expired."""
+
+
+class TenantAccessError(SecurityError):
+    """Raised when a tenant attempts to access or mutate another tenant's resource."""
+
+
+@dataclass(frozen=True, slots=True)
+class TokenPayload:
+    """Validated JWT claims for an authenticated tenant session."""
+
+    user_id: UUID
+    email: str
+    nif: str
+    issued_at: datetime
+    expires_at: datetime
+
+
+def normalize_nif(raw_nif: str) -> str:
+    """Strip formatting characters and uppercase a Spanish NIF/NIE."""
+    cleaned = re.sub(r"[\s.\-_/]+", "", raw_nif).upper()
+    return cleaned
+
+
+def is_valid_spanish_nif(raw_nif: str) -> bool:
+    """Validate a Spanish DNI/NIF or NIE including the official Modulo-23 control letter."""
+    normalized = normalize_nif(raw_nif)
+    if not _NIF_PATTERN.match(normalized):
+        return False
+
+    first_char = normalized[0]
+    numeric_part = (
+        _NIE_PREFIX_MAP[first_char] + normalized[1:8]
+        if first_char in _NIE_PREFIX_MAP
+        else normalized[:8]
+    )
+    expected_letter = _NIF_CONTROL_LETTERS[int(numeric_part) % 23]
+    return normalized[-1] == expected_letter
+
+
+def validate_spanish_nif(raw_nif: str) -> str:
+    """Normalize and strictly validate a Spanish NIF/NIE, raising NIFValidationError if invalid."""
+    normalized = normalize_nif(raw_nif)
+    if not is_valid_spanish_nif(normalized):
+        raise NIFValidationError(
+            f"El NIF/NIE '{raw_nif}' no es válido según el algoritmo oficial (módulo 23)."
+        )
+    return normalized
+
+
+def mask_nif(nif: str) -> str:
+    """Mask middle digits of a NIF/NIE for safe logging and UI display (e.g. 12****78Z)."""
+    normalized = normalize_nif(nif)
+    if len(normalized) != 9:
+        return "***"
+    return f"{normalized[:2]}*****{normalized[-2:]}"
+
+
+def verify_document_nif_ownership(
+    authenticated_user_nif: str,
+    extracted_document_nif: str | None,
+) -> str:
+    """Cross-validate that the extracted document NIF matches the authenticated user's NIF.
+
+    Raises:
+        NIFValidationError: If the authenticated user's profile NIF is malformed.
+        NIFMismatchError: If the document has no NIF or belongs to a different person.
+    """
+    expected = validate_spanish_nif(authenticated_user_nif)
+    if not extracted_document_nif:
+        raise NIFMismatchError(
+            expected_nif=mask_nif(expected),
+            found_nif=None,
+            message=(
+                "No se ha detectado ningún NIF/NIE del trabajador en el PDF. "
+                "Por seguridad, solo se admiten nóminas con NIF/NIE verificable."
+            ),
+        )
+
+    candidate = normalize_nif(extracted_document_nif)
+    if not is_valid_spanish_nif(candidate) or not hmac.compare_digest(expected, candidate):
+        raise NIFMismatchError(
+            expected_nif=mask_nif(expected),
+            found_nif=mask_nif(candidate) if len(candidate) == 9 else candidate,
+        )
+    return candidate
+
+
+def hash_password(password: str) -> str:
+    """Hash a plaintext password using memory-hard scrypt with a 128-bit random salt."""
+    if len(password) < 8:
+        raise SecurityError("La contraseña debe tener al menos 8 caracteres.")
+
+    n_param, r_param, p_param = 16384, 8, 1
+    salt = secrets.token_bytes(16)
+    derived = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=n_param,
+        r=r_param,
+        p=p_param,
+        dklen=32,
+    )
+    return f"scrypt${n_param}${r_param}${p_param}${salt.hex()}${derived.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verify a plaintext password against a stored scrypt hash in constant time."""
+    try:
+        scheme, n_str, r_str, p_str, salt_hex, expected_hex = stored_hash.split("$")
+        if scheme != "scrypt":
+            return False
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(expected_hex)
+        derived = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=int(n_str),
+            r=int(r_str),
+            p=int(p_str),
+            dklen=len(expected),
+        )
+        return hmac.compare_digest(derived, expected)
+    except (ValueError, TypeError):
+        return False
+
+
+def create_access_token(
+    user_id: UUID,
+    email: str,
+    nif: str,
+    settings: Settings | None = None,
+    expires_delta: timedelta | None = None,
+) -> str:
+    """Issue a signed JWT access token bound to an immutable user_id."""
+    cfg = settings or get_settings()
+    now = datetime.now(UTC)
+    expire = now + (expires_delta or timedelta(minutes=cfg.jwt_access_token_expire_minutes))
+
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "email": email.lower().strip(),
+        "nif": normalize_nif(nif),
+        "iat": int(now.timestamp()),
+        "exp": int(expire.timestamp()),
+        "iss": "fiscal-payroll-tracker",
+        "aud": "authenticated",
+    }
+    return jwt.encode(payload, cfg.jwt_secret_key, algorithm=cfg.jwt_algorithm)
+
+
+def decode_access_token(
+    token: str,
+    settings: Settings | None = None,
+) -> TokenPayload:
+    """Verify and decode a JWT access token into a strictly typed TokenPayload."""
+    cfg = settings or get_settings()
+    secret = (
+        cfg.supabase_jwt_secret
+        if cfg.auth_provider == "supabase" and cfg.supabase_jwt_secret
+        else cfg.jwt_secret_key
+    )
+    try:
+        decoded: dict[str, Any] = jwt.decode(
+            token,
+            secret,
+            algorithms=[cfg.jwt_algorithm],
+            audience="authenticated",
+            options={"require": ["sub", "exp", "iat"]},
+        )
+        user_id = UUID(str(decoded["sub"]))
+        email = str(decoded.get("email", ""))
+        nif = str(decoded.get("nif", ""))
+        issued_at = datetime.fromtimestamp(int(decoded["iat"]), tz=UTC)
+        expires_at = datetime.fromtimestamp(int(decoded["exp"]), tz=UTC)
+        return TokenPayload(
+            user_id=user_id,
+            email=email,
+            nif=nif,
+            issued_at=issued_at,
+            expires_at=expires_at,
+        )
+    except (jwt.PyJWTError, ValueError, KeyError) as exc:
+        raise AuthenticationError("Sesión inválida o expirada. Inicia sesión de nuevo.") from exc
+
+
+class SupabaseAuthAdapter:
+    """Optional Supabase GoTrue REST client for production cloud deployments."""
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self._settings = settings or get_settings()
+        if not self._settings.supabase_url or not self._settings.supabase_anon_key:
+            raise SecurityError(
+                "SUPABASE_URL y SUPABASE_ANON_KEY son obligatorios con AUTH_PROVIDER=supabase."
+            )
+        self._base_url = self._settings.supabase_url.rstrip("/")
+        self._headers = {
+            "apikey": self._settings.supabase_anon_key,
+            "Content-Type": "application/json",
+        }
+
+    def sign_up(self, email: str, password: str, full_name: str, nif: str) -> dict[str, Any]:
+        """Register a new user in Supabase Auth with NIF metadata."""
+        validated_nif = validate_spanish_nif(nif)
+        response = httpx.post(
+            f"{self._base_url}/auth/v1/signup",
+            headers=self._headers,
+            json={
+                "email": email.lower().strip(),
+                "password": password,
+                "data": {"full_name": full_name.strip(), "nif": validated_nif},
+            },
+            timeout=10.0,
+        )
+        if response.status_code >= 400:
+            raise AuthenticationError(f"Error al registrar en Supabase: {response.text}")
+        result: dict[str, Any] = response.json()
+        return result
+
+    def sign_in(self, email: str, password: str) -> dict[str, Any]:
+        """Authenticate an existing user via Supabase password grant."""
+        response = httpx.post(
+            f"{self._base_url}/auth/v1/token?grant_type=password",
+            headers=self._headers,
+            json={"email": email.lower().strip(), "password": password},
+            timeout=10.0,
+        )
+        if response.status_code >= 400:
+            raise AuthenticationError("Credenciales inválidas en Supabase Auth.")
+        result: dict[str, Any] = response.json()
+        return result

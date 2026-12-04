@@ -1,0 +1,157 @@
+"""Unit tests for the Spanish IRPF/SS fiscal aggregation and Renta projection engine."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from uuid import uuid4
+
+from src.engine import (
+    compute_art20_work_reduction,
+    compute_fiscal_summary,
+    compute_progressive_irpf_quota,
+    estimate_annual_irpf_liability,
+    evaluate_retention_traffic_light,
+)
+from src.models import PayrollRead, RetentionStatus
+
+
+def _make_payroll(
+    *,
+    month: int,
+    year: int = 2025,
+    gross: str = "3000.00",
+    ss: str = "193.50",
+    irpf_rate: str = "18.00",
+    irpf_amount: str = "540.00",
+    net: str = "2266.50",
+    is_extra_pay: bool = False,
+) -> PayrollRead:
+    return PayrollRead(
+        id=uuid4(),
+        user_id=uuid4(),
+        company_name="Tech Iberia S.L.",
+        employee_nif="12345678Z",
+        year=year,
+        month=month,
+        is_extra_pay=is_extra_pay,
+        gross_salary=Decimal(gross),
+        ss_contribution=Decimal(ss),
+        irpf_rate=Decimal(irpf_rate),
+        irpf_amount=Decimal(irpf_amount),
+        net_salary=Decimal(net),
+        source_filename=f"nomina_{month}.pdf",
+        document_sha256="a" * 64,
+        created_at=datetime.now(UTC),
+    )
+
+
+def test_empty_payrolls_returns_zeroed_summary() -> None:
+    summary = compute_fiscal_summary([], year=2025)
+    assert summary.payrolls_count == 0
+    assert summary.total_gross == Decimal("0.00")
+    assert summary.effective_irpf_rate == Decimal("0.00")
+    assert summary.net_work_income_pre_reductions == Decimal("0.00")
+    assert summary.retention_status == RetentionStatus.GREEN
+
+
+def test_ytd_aggregation_and_effective_irpf_rate() -> None:
+    payrolls = [
+        _make_payroll(month=1, gross="3000.00", ss="193.50", irpf_amount="540.00", net="2266.50"),
+        _make_payroll(month=2, gross="3500.00", ss="225.75", irpf_amount="700.00", net="2574.25"),
+        _make_payroll(
+            month=3, year=2024, gross="9999.00", ss="500.00", irpf_amount="2000.00", net="7499.00"
+        ),
+    ]
+
+    summary = compute_fiscal_summary(payrolls, year=2025, annual_payments=12)
+
+    assert summary.payrolls_count == 2
+    assert summary.months_covered == 2
+    assert summary.total_gross == Decimal("6500.00")
+    assert summary.total_ss == Decimal("419.25")
+    assert summary.total_irpf == Decimal("1240.00")
+    assert summary.total_net == Decimal("4840.75")
+    # (1240 / 6500) * 100 = 19.0769... -> 19.08
+    assert summary.effective_irpf_rate == Decimal("19.08")
+    # Bruto - SS = 6500.00 - 419.25 = 6080.75
+    assert summary.net_work_income_pre_reductions == Decimal("6080.75")
+    # 2 months annualized to 12 months (x6)
+    assert summary.projected_annual_gross == Decimal("39000.00")
+    assert summary.projected_annual_ss == Decimal("2515.50")
+    assert summary.projected_annual_irpf_withheld == Decimal("7440.00")
+
+
+def test_progressive_brackets_and_art20_reduction() -> None:
+    # First bracket only: 10,000 * 0.19 = 1,900.00
+    assert compute_progressive_irpf_quota(Decimal("10000.00")) == Decimal("1900.00")
+    # First + second bracket: 12,450 * 0.19 + (20,200 - 12,450) * 0.24 = 2365.50 + 1860.00 = 4225.50
+    assert compute_progressive_irpf_quota(Decimal("20200.00")) == Decimal("4225.50")
+
+    # Art. 20 low-income work reduction
+    assert compute_art20_work_reduction(Decimal("12000.00")) == Decimal("7302.00")
+    assert compute_art20_work_reduction(Decimal("25000.00")) == Decimal("0.00")
+
+    # Low salary (SMI ~ 15,876 €) should have very small IRPF liability after Art. 20 + personal min
+    low_liability = estimate_annual_irpf_liability(Decimal("15876.00"), Decimal("1024.00"))
+    assert Decimal("0.00") <= low_liability < Decimal("500.00")
+
+    # Mid salary (40,000 € gross, 2,580 € SS) -> realistic Spanish IRPF ~ 7,500-8,500 €
+    mid_liability = estimate_annual_irpf_liability(Decimal("40000.00"), Decimal("2580.00"))
+    assert Decimal("7000.00") < mid_liability < Decimal("8800.00")
+
+
+def test_retention_traffic_light_states() -> None:
+    # RED: high under-withholding (e.g., 45,000 € projected gross with only 2% IRPF withheld)
+    under_payrolls = [
+        _make_payroll(
+            month=m,
+            gross="3750.00",
+            ss="241.88",
+            irpf_rate="2.00",
+            irpf_amount="75.00",
+            net="3433.12",
+        )
+        for m in range(1, 5)
+    ]
+    red_summary = compute_fiscal_summary(under_payrolls, year=2025, annual_payments=12)
+    assert red_summary.retention_status == RetentionStatus.RED
+    assert red_summary.projected_renta_delta < Decimal("-750.00")
+
+    # GREEN: well-calibrated withholding matching liability closely
+    est = estimate_annual_irpf_liability(Decimal("36000.00"), Decimal("2322.00"))
+    monthly_irpf = (est / Decimal("12")).quantize(Decimal("0.01"))
+    aligned_payrolls = [
+        _make_payroll(
+            month=m,
+            gross="3000.00",
+            ss="193.50",
+            irpf_rate="17.50",
+            irpf_amount=str(monthly_irpf),
+            net=str(Decimal("3000.00") - Decimal("193.50") - monthly_irpf),
+        )
+        for m in range(1, 7)
+    ]
+    green_summary = compute_fiscal_summary(aligned_payrolls, year=2025, annual_payments=12)
+    assert green_summary.retention_status == RetentionStatus.GREEN
+    assert abs(green_summary.projected_renta_delta) <= Decimal("250.00")
+
+    # AMBER: moderate under-withholding (-450 €) and high over-withholding (+900 €)
+    status_mod, _, _ = evaluate_retention_traffic_light(Decimal("-450.00"), Decimal("36000.00"))
+    assert status_mod == RetentionStatus.AMBER
+
+    status_over, _, _ = evaluate_retention_traffic_light(Decimal("900.00"), Decimal("36000.00"))
+    assert status_over == RetentionStatus.AMBER
+
+
+def test_fourteen_payments_projection_includes_extra_pays() -> None:
+    payrolls = [
+        _make_payroll(month=1, gross="2500.00", ss="180.00", irpf_amount="400.00", net="1920.00"),
+        _make_payroll(month=2, gross="2500.00", ss="180.00", irpf_amount="400.00", net="1920.00"),
+    ]
+    summary_12 = compute_fiscal_summary(payrolls, year=2025, annual_payments=12)
+    summary_14 = compute_fiscal_summary(payrolls, year=2025, annual_payments=14)
+
+    assert summary_12.projected_annual_gross == Decimal("30000.00")
+    assert summary_14.projected_annual_gross == Decimal("35000.00")
+    assert summary_14.estimated_annual_irpf_liability > summary_12.estimated_annual_irpf_liability

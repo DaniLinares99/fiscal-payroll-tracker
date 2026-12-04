@@ -1,0 +1,294 @@
+"""SQLAlchemy engine/session management and multi-tenant repositories with RLS context."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import Engine, create_engine, event, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.config import Settings, get_settings
+from src.models import (
+    Base,
+    Payroll,
+    PayrollCreate,
+    PayrollRead,
+    UserProfile,
+    UserProfileRead,
+    UserRegisterSchema,
+)
+from src.security import (
+    AuthenticationError,
+    SecurityError,
+    TenantAccessError,
+    create_access_token,
+    hash_password,
+    validate_spanish_nif,
+    verify_document_nif_ownership,
+    verify_password,
+)
+
+
+class DuplicateRecordError(Exception):
+    """Raised when attempting to insert a duplicate user or payroll period."""
+
+
+def _enable_sqlite_foreign_keys(dbapi_connection: Any, _connection_record: Any) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
+class DatabaseManager:
+    """Manages SQLAlchemy engine lifecycle and tenant-scoped sessions."""
+
+    def __init__(self, database_url: str | None = None, settings: Settings | None = None) -> None:
+        self._settings = settings or get_settings()
+        self.database_url = database_url or self._settings.database_url
+        self.is_postgres = self.database_url.startswith("postgresql")
+
+        connect_args: dict[str, Any] = {}
+        if self.database_url.startswith("sqlite"):
+            connect_args["check_same_thread"] = False
+
+        self.engine: Engine = create_engine(
+            self.database_url,
+            connect_args=connect_args,
+            pool_pre_ping=True,
+            future=True,
+        )
+
+        if self.database_url.startswith("sqlite"):
+            event.listen(self.engine, "connect", _enable_sqlite_foreign_keys)
+
+        self._session_factory: sessionmaker[Session] = sessionmaker(
+            bind=self.engine,
+            autoflush=False,
+            autocommit=False,
+            expire_on_commit=False,
+        )
+
+    def init_db(self) -> None:
+        """Create schema tables if they do not exist (ideal for SQLite/local dev/tests)."""
+        Base.metadata.create_all(bind=self.engine)
+
+    @contextmanager
+    def session(self, tenant_user_id: UUID | None = None) -> Iterator[Session]:
+        """Yield a transactional DB session, setting PostgreSQL RLS context when applicable."""
+        db = self._session_factory()
+        try:
+            if self.is_postgres and tenant_user_id is not None:
+                # Sets request.jwt.claim.sub locally for the active transaction so
+                # PostgreSQL RLS policy `USING (auth.uid() = user_id)` enforces isolation.
+                db.execute(
+                    text("SELECT set_config('request.jwt.claim.sub', :uid, true)"),
+                    {"uid": str(tenant_user_id)},
+                )
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def dispose(self) -> None:
+        """Release underlying connection pool resources."""
+        self.engine.dispose()
+
+
+class UserRepository:
+    """Tenant profile persistence and local JWT authentication service."""
+
+    def __init__(self, db_manager: DatabaseManager, settings: Settings | None = None) -> None:
+        self._db = db_manager
+        self._settings = settings or get_settings()
+
+    def register_user(self, payload: UserRegisterSchema) -> tuple[UserProfileRead, str]:
+        """Register a new user with validated NIF/NIE and return (profile, access_token)."""
+        pwd_hash = hash_password(payload.password)
+        user = UserProfile(
+            email=str(payload.email).lower().strip(),
+            password_hash=pwd_hash,
+            full_name=payload.full_name.strip(),
+            nif=payload.nif,
+            annual_payments=payload.annual_payments,
+            autonomous_region=payload.autonomous_region,
+        )
+        try:
+            with self._db.session() as session:
+                session.add(user)
+                session.flush()
+                profile = UserProfileRead.model_validate(user)
+        except IntegrityError as exc:
+            raise DuplicateRecordError(
+                "Ya existe una cuenta registrada con ese correo electrónico o NIF/NIE."
+            ) from exc
+
+        token = create_access_token(
+            user_id=profile.user_id,
+            email=str(profile.email),
+            nif=profile.nif,
+            settings=self._settings,
+        )
+        return profile, token
+
+    def authenticate_user(self, email: str, password: str) -> tuple[UserProfileRead, str]:
+        """Verify email/password credentials and mint a signed JWT access token."""
+        normalized_email = email.lower().strip()
+        with self._db.session() as session:
+            stmt = select(UserProfile).where(UserProfile.email == normalized_email)
+            user = session.scalar(stmt)
+            if user is None or not verify_password(password, user.password_hash):
+                raise AuthenticationError("Correo electrónico o contraseña incorrectos.")
+            profile = UserProfileRead.model_validate(user)
+
+        token = create_access_token(
+            user_id=profile.user_id,
+            email=str(profile.email),
+            nif=profile.nif,
+            settings=self._settings,
+        )
+        return profile, token
+
+    def get_by_id(self, user_id: UUID) -> UserProfileRead | None:
+        """Fetch an authenticated user's profile scoped by user_id."""
+        with self._db.session(tenant_user_id=user_id) as session:
+            stmt = select(UserProfile).where(UserProfile.user_id == user_id)
+            user = session.scalar(stmt)
+            return UserProfileRead.model_validate(user) if user is not None else None
+
+    def update_profile(
+        self,
+        user_id: UUID,
+        *,
+        full_name: str | None = None,
+        nif: str | None = None,
+        annual_payments: int | None = None,
+        autonomous_region: str | None = None,
+    ) -> UserProfileRead:
+        """Update mutable user profile attributes while keeping user_id strictly immutable."""
+        with self._db.session(tenant_user_id=user_id) as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
+            if user is None:
+                raise TenantAccessError("Perfil de usuario no encontrado.")
+
+            if full_name is not None:
+                cleaned_name = full_name.strip()
+                if len(cleaned_name) < 2:
+                    raise SecurityError("El nombre completo debe tener al menos 2 caracteres.")
+                user.full_name = cleaned_name
+            if nif is not None:
+                user.nif = validate_spanish_nif(nif)
+            if annual_payments is not None:
+                if annual_payments not in (12, 14):
+                    raise SecurityError("Las pagas anuales deben ser 12 o 14.")
+                user.annual_payments = annual_payments
+            if autonomous_region is not None:
+                user.autonomous_region = autonomous_region.strip()
+
+            try:
+                session.flush()
+            except IntegrityError as exc:
+                raise DuplicateRecordError(
+                    "El NIF/NIE indicado ya está asociado a otra cuenta."
+                ) from exc
+
+            return UserProfileRead.model_validate(user)
+
+
+class PayrollRepository:
+    """Tenant-isolated repository enforcing NIF cross-validation and user_id scoping."""
+
+    def __init__(self, db_manager: DatabaseManager) -> None:
+        self._db = db_manager
+
+    def create_for_user(
+        self,
+        user_id: UUID,
+        authenticated_user_nif: str,
+        payload: PayrollCreate,
+    ) -> PayrollRead:
+        """Validate NIF ownership and persist a payroll strictly linked to user_id."""
+        verified_nif = verify_document_nif_ownership(
+            authenticated_user_nif=authenticated_user_nif,
+            extracted_document_nif=payload.employee_nif,
+        )
+
+        record = Payroll(
+            user_id=user_id,
+            company_name=payload.company_name.strip(),
+            employee_nif=verified_nif,
+            year=payload.year,
+            month=payload.month,
+            is_extra_pay=payload.is_extra_pay,
+            gross_salary=payload.gross_salary,
+            ss_contribution=payload.ss_contribution,
+            irpf_rate=payload.irpf_rate,
+            irpf_amount=payload.irpf_amount,
+            net_salary=payload.net_salary,
+            source_filename=payload.source_filename,
+            document_sha256=payload.document_sha256,
+        )
+
+        try:
+            with self._db.session(tenant_user_id=user_id) as session:
+                session.add(record)
+                session.flush()
+                return PayrollRead.model_validate(record)
+        except IntegrityError as exc:
+            raise DuplicateRecordError(
+                f"Ya existe una nómina registrada para {payload.month:02d}/{payload.year} "
+                f"de la empresa '{payload.company_name}'."
+            ) from exc
+
+    def list_for_user(self, user_id: UUID, year: int | None = None) -> list[PayrollRead]:
+        """Return only the payrolls belonging to user_id, ordered chronologically."""
+        with self._db.session(tenant_user_id=user_id) as session:
+            stmt = select(Payroll).where(Payroll.user_id == user_id)
+            if year is not None:
+                stmt = stmt.where(Payroll.year == year)
+            stmt = stmt.order_by(
+                Payroll.year.asc(), Payroll.month.asc(), Payroll.is_extra_pay.asc()
+            )
+            rows = session.scalars(stmt).all()
+            return [PayrollRead.model_validate(row) for row in rows]
+
+    def get_for_user(self, user_id: UUID, payroll_id: UUID) -> PayrollRead | None:
+        """Fetch a single payroll ONLY if it belongs to the authenticated user_id."""
+        with self._db.session(tenant_user_id=user_id) as session:
+            stmt = select(Payroll).where(
+                Payroll.id == payroll_id,
+                Payroll.user_id == user_id,
+            )
+            row = session.scalar(stmt)
+            return PayrollRead.model_validate(row) if row is not None else None
+
+    def list_available_years(self, user_id: UUID) -> list[int]:
+        """Return distinct fiscal years available for the authenticated user."""
+        with self._db.session(tenant_user_id=user_id) as session:
+            stmt = (
+                select(Payroll.year)
+                .where(Payroll.user_id == user_id)
+                .distinct()
+                .order_by(Payroll.year.desc())
+            )
+            return list(session.scalars(stmt).all())
+
+    def delete_for_user(self, user_id: UUID, payroll_id: UUID) -> None:
+        """Delete a payroll only if owned by user_id; raise TenantAccessError otherwise."""
+        with self._db.session(tenant_user_id=user_id) as session:
+            stmt = select(Payroll).where(
+                Payroll.id == payroll_id,
+                Payroll.user_id == user_id,
+            )
+            row = session.scalar(stmt)
+            if row is None:
+                raise TenantAccessError(
+                    "Nómina no encontrada o sin permisos de acceso para este usuario."
+                )
+            session.delete(row)

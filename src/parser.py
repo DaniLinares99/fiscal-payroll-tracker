@@ -1,0 +1,433 @@
+"""Spanish payroll PDF extractor supporting Sage, A3Nom, Meta4, Workday, and standard formats."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from pathlib import Path
+from typing import BinaryIO
+
+import pdfplumber
+
+from src.models import ParsedPayroll
+from src.security import is_valid_spanish_nif, normalize_nif
+
+_TWO_PLACES = Decimal("0.01")
+
+_SPANISH_MONTHS: dict[str, int] = {
+    "enero": 1,
+    "ene": 1,
+    "febrero": 2,
+    "feb": 2,
+    "marzo": 3,
+    "mar": 3,
+    "abril": 4,
+    "abr": 4,
+    "mayo": 5,
+    "may": 5,
+    "junio": 6,
+    "jun": 6,
+    "julio": 7,
+    "jul": 7,
+    "agosto": 8,
+    "ago": 8,
+    "septiembre": 9,
+    "setiembre": 9,
+    "sep": 9,
+    "sept": 9,
+    "octubre": 10,
+    "oct": 10,
+    "noviembre": 11,
+    "nov": 11,
+    "diciembre": 12,
+    "dic": 12,
+}
+
+# Reusable monetary token: matches 2.450,50 | 1.234.567,89 | 850,50 | 2450.50 | -150,25
+_MONEY_TOKEN = (
+    r"[-+]?\d{1,3}(?:\.\d{3})*,\d{1,2}|[-+]?\d+,\d{1,2}|[-+]?\d+\.\d{2}|[-+]?\d{1,3}(?:\.\d{3})+"
+)
+_AMOUNT_CLEAN_RE = re.compile(r"[^\d,.\-+]")
+_THOUSANDS_ONLY_DOT_RE = re.compile(r"^\d{1,3}(?:\.\d{3})+$")
+_NIF_CANDIDATE_RE = re.compile(
+    r"\b((?:[0-9]{2}[\s.\-]?[0-9]{3}[\s.\-]?[0-9]{3}|[XYZ][\s.\-]?[0-9]{7})[\s.\-]?[A-Z])\b",
+    re.IGNORECASE,
+)
+_LABELED_NIF_RE = re.compile(
+    r"(?:N\.?I\.?F\.?|D\.?N\.?I\.?|N\.?I\.?E\.?|TRABAJADOR|EMPLEADO|PERCEPTOR)"
+    r"[^\n]{0,40}?\b((?:[0-9]{2}[\s.\-]?[0-9]{3}[\s.\-]?[0-9]{3}|[XYZ][\s.\-]?[0-9]{7})[\s.\-]?[A-Z])\b",
+    re.IGNORECASE,
+)
+
+
+class PayrollParseError(Exception):
+    """Raised when a payroll PDF or text payload cannot be reliably parsed."""
+
+
+def parse_spanish_amount(raw: str) -> Decimal:
+    """Parse Spanish (and fallback international) monetary strings into exact Decimal(0.01).
+
+    Examples:
+        "2.450,50"      -> Decimal("2450.50")
+        "2.450,50 €"    -> Decimal("2450.50")
+        "1.200.350,75"  -> Decimal("1200350.75")
+        "850,5"         -> Decimal("850.50")
+        "-145,20"       -> Decimal("-145.20")
+        "145,20-"       -> Decimal("-145.20")
+        "2.450"         -> Decimal("2450.00")
+    """
+    text = raw.strip()
+    if not text:
+        raise PayrollParseError("Importe vacío.")
+
+    trailing_minus = text.endswith("-")
+    if trailing_minus:
+        text = text[:-1].strip()
+
+    cleaned = _AMOUNT_CLEAN_RE.sub("", text)
+    if not cleaned or cleaned in {"-", "+", ".", ","}:
+        raise PayrollParseError(f"No se pudo interpretar el importe '{raw}'.")
+
+    negative = trailing_minus or cleaned.startswith("-")
+    unsigned = cleaned.lstrip("+-")
+
+    if "," in unsigned and "." in unsigned:
+        if unsigned.rfind(",") > unsigned.rfind("."):
+            # Spanish format: 2.450,50 -> 2450.50
+            normalized = unsigned.replace(".", "").replace(",", ".")
+        else:
+            # English format: 2,450.50 -> 2450.50
+            normalized = unsigned.replace(",", "")
+    elif "," in unsigned:
+        if unsigned.count(",") > 1:
+            raise PayrollParseError(f"Formato numérico ambiguo en '{raw}'.")
+        normalized = unsigned.replace(",", ".")
+    elif "." in unsigned:
+        if _THOUSANDS_ONLY_DOT_RE.match(unsigned):
+            normalized = unsigned.replace(".", "")
+        elif unsigned.count(".") == 1:
+            normalized = unsigned
+        else:
+            raise PayrollParseError(f"Formato numérico ambiguo en '{raw}'.")
+    else:
+        normalized = unsigned
+
+    if negative:
+        normalized = f"-{normalized}"
+
+    try:
+        value = Decimal(normalized).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+    except InvalidOperation as exc:
+        raise PayrollParseError(f"Importe inválido '{raw}'.") from exc
+    return value
+
+
+def detect_payroll_format(text: str) -> str:
+    """Identify the likely Spanish payroll ERP/software format from document signatures."""
+    upper = text.upper()
+    if "WORKDAY" in upper:
+        return "Workday"
+    if "META4" in upper or "PEOPLENET" in upper:
+        return "Meta4"
+    if "A3NOM" in upper or "WOLTERS KLUWER" in upper or "A3EQUIPO" in upper:
+        return "A3Nom"
+    if "SAGE" in upper or "NOMINAPLUS" in upper:
+        return "Sage"
+    if "FACTORIAL" in upper:
+        return "Factorial"
+    if "PERSONIO" in upper:
+        return "Personio"
+    return "Estándar ES"
+
+
+def extract_employee_nif(text: str) -> str | None:
+    """Extract and checksum-validate the employee's Spanish NIF/NIE (excluding company CIFs)."""
+    # 1. Prioritize explicitly labeled worker NIF/NIE lines.
+    for match in _LABELED_NIF_RE.finditer(text):
+        candidate = normalize_nif(match.group(1))
+        if is_valid_spanish_nif(candidate):
+            return candidate
+
+    # 2. Fallback: scan entire text for any valid NIF/NIE checksum.
+    for match in _NIF_CANDIDATE_RE.finditer(text):
+        candidate = normalize_nif(match.group(1))
+        if is_valid_spanish_nif(candidate):
+            return candidate
+
+    return None
+
+
+def extract_company_name(text: str) -> str:
+    """Extract employer Razón Social / Empresa from payroll header text."""
+    patterns = [
+        r"(?:RAZ[ÓO]N\s+SOCIAL|EMPRESA|EMPLEADOR|COMPA[ÑN][ÍI]A)\s*[:\-]\s*([^\n]+)",
+        r"(?:EMPRESA|RAZ[ÓO]N\s+SOCIAL)\s*\n\s*([^\n]+)",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            raw_company = match.group(1).strip()
+            # Trim trailing inline metadata columns (CIF, NIF, CCC, Domicilio, Trabajador)
+            cleaned = re.split(
+                r"\s{2,}|\b(?:C\.?I\.?F\.?|N\.?I\.?F\.?|C\.?C\.?C\.?|DOMICILIO|TRABAJADOR)\b",
+                raw_company,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0].strip(" :|-")
+            if len(cleaned) >= 2:
+                return cleaned[:200]
+    return "Empresa no especificada"
+
+
+def extract_period(text: str) -> tuple[int, int, bool]:
+    """Extract (month, year, is_extra_pay) from Spanish payroll date expressions."""
+    is_extra_pay = bool(
+        re.search(
+            r"\b(?:PAGA\s+EXTRA(?:ORDINARIA)?|GRATIFICACI[ÓO]N\s+EXTRAORDINARIA|"
+            r"EXTRA\s+(?:VERANO|NAVIDAD|JUNIO|DICIEMBRE))\b",
+            text,
+            flags=re.IGNORECASE,
+        )
+    )
+
+    month_names = "|".join(sorted(_SPANISH_MONTHS.keys(), key=len, reverse=True))
+
+    # Pattern 1: "Del 1 al 31 de marzo de 2025" or "Periodo de liquidación: marzo 2025"
+    text_month_patterns = [
+        rf"(?:PER[ÍI]ODO(?:\s+DE\s+LIQUIDACI[ÓO]N)?|LIQUIDACI[ÓO]N|DEVENGO|MES|FECHA)"
+        rf"[^\n]{{0,45}}?\b({month_names})\b[\s,/\-de]+(20\d{{2}})\b",
+        rf"\bDEL?\s+\d{{1,2}}\s+(?:AL?\s+\d{{1,2}}\s+)?DE\s+({month_names})\s+(?:DE\s+)?(20\d{{2}})\b",
+        rf"\b({month_names})\s+(?:DE\s+)?(20\d{{2}})\b",
+    ]
+    for pattern in text_month_patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            month_key = match.group(1).lower()
+            month = _SPANISH_MONTHS[month_key]
+            year = int(match.group(2))
+            return month, year, is_extra_pay
+
+    # Pattern 2: Numeric dates dd/mm/yyyy or mm/yyyy near period keywords
+    numeric_patterns = [
+        r"(?:PER[ÍI]ODO(?:\s+DE\s+LIQUIDACI[ÓO]N)?|LIQUIDACI[ÓO]N|FECHA|MES)"
+        r"[^\n]{0,30}?\b\d{1,2}[/\-.](\d{1,2})[/\-.](20\d{2})\b",
+        r"(?:PER[ÍI]ODO(?:\s+DE\s+LIQUIDACI[ÓO]N)?|LIQUIDACI[ÓO]N|MES)"
+        r"[^\n]{0,30}?\b(\d{1,2})[/\-.](20\d{2})\b",
+        r"\b\d{1,2}[/\-.](\d{1,2})[/\-.](20\d{2})\b",
+    ]
+    for pattern in numeric_patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            month = int(match.group(1))
+            year = int(match.group(2))
+            if 1 <= month <= 12:
+                return month, year, is_extra_pay
+
+    raise PayrollParseError(
+        "No se pudo determinar el periodo (mes y año) de liquidación en la nómina."
+    )
+
+
+def _match_first_amount(text: str, patterns: list[str]) -> Decimal | None:
+    """Return the first positive monetary value matched by an ordered list of regex patterns."""
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            raw_val = match.group(1)
+            amount = parse_spanish_amount(raw_val)
+            return abs(amount)
+    return None
+
+
+def _extract_ss_contribution(text: str) -> Decimal:
+    """Extract total worker Social Security contributions, falling back to summing components."""
+    total_patterns = [
+        rf"(?:TOTAL\s+APORTACIONES(?:\s+(?:DEL\s+TRABAJADOR\s+)?A\s+LA\s+S\.?S\.?)?)\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"(?:APORTACIONES\s+(?:DEL\s+TRABAJADOR\s+)?(?:A\s+LAS?\s+)?(?:COTIZACIONES\s+A\s+LA\s+)?SEGURIDAD\s+SOCIAL)\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"(?:TOTAL\s+COTIZACIONES\s+S\.?S\.?|TOTAL\s+SEGURIDAD\s+SOCIAL|SEGURIDAD\s+SOCIAL\s+TRABAJADOR|DEDUCCI[ÓO]N\s+S\.?S\.?)\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"(?:S\.?S\.?\s+TRABAJADOR|CUOTA\s+OBRERA\s+S\.?S\.?)\s*[:\-]?\s*({_MONEY_TOKEN})",
+    ]
+    direct = _match_first_amount(text, total_patterns)
+    if direct is not None:
+        return direct
+
+    # Fallback: sum individual worker SS line items (Contingencias Comunes, Desempleo, FP, MEI)
+    component_patterns = [
+        rf"CONTINGENCIAS\s+COMUNES[^\n]{{0,40}}?({_MONEY_TOKEN})\s*(?:€|EUR)?\s*$",
+        rf"DESEMPLEO[^\n]{{0,40}}?({_MONEY_TOKEN})\s*(?:€|EUR)?\s*$",
+        rf"FORMACI[ÓO]N\s+PROFESIONAL[^\n]{{0,40}}?({_MONEY_TOKEN})\s*(?:€|EUR)?\s*$",
+        rf"(?:M\.?E\.?I\.?|MECANISMO\s+EQUIDAD\s+INTERGENERACIONAL)[^\n]{{0,40}}?({_MONEY_TOKEN})\s*(?:€|EUR)?\s*$",
+    ]
+    total = Decimal("0.00")
+    found_any = False
+    for pattern in component_patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE | re.MULTILINE)
+        if match:
+            total += abs(parse_spanish_amount(match.group(1)))
+            found_any = True
+
+    return total.quantize(_TWO_PLACES, rounding=ROUND_HALF_UP) if found_any else Decimal("0.00")
+
+
+def _extract_irpf(text: str, gross_salary: Decimal) -> tuple[Decimal, Decimal, list[str]]:
+    """Extract (irpf_rate_percent, irpf_amount_eur, warnings)."""
+    warnings: list[str] = []
+
+    # Combined line: "Retención IRPF 18,50% ... 555,00 €" or "I.R.P.F.  3.000,00  18,50%  555,00"
+    combined_patterns = [
+        rf"(?:RETENCI[ÓO]N\s+I\.?R\.?P\.?F\.?|IMPUESTO\s+SOBRE\s+LA\s+RENTA(?:\s*\(I\.?R\.?P\.?F\.?\))?|I\.?R\.?P\.?F\.?)"
+        rf"[^\n]{{0,50}}?(\d{{1,2}}(?:[.,]\d{{1,2}})?)\s*%[^\n]{{0,25}}?({_MONEY_TOKEN})",
+        rf"(?:RETENCI[ÓO]N\s+I\.?R\.?P\.?F\.?|I\.?R\.?P\.?F\.?)\s*\((\d{{1,2}}(?:[.,]\d{{1,2}})?)\s*%\)\s*[:\-]?\s*({_MONEY_TOKEN})",
+    ]
+    for pattern in combined_patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            matched_rate = abs(parse_spanish_amount(match.group(1)))
+            matched_amount = abs(parse_spanish_amount(match.group(2)))
+            if matched_rate <= Decimal("60.00"):
+                return matched_rate, matched_amount, warnings
+
+    # Separate extraction fallback
+    rate_patterns = [
+        r"(?:TIPO\s+(?:DE\s+)?(?:RETENCI[ÓO]N\s+)?I\.?R\.?P\.?F\.?|%\s*I\.?R\.?P\.?F\.?|I\.?R\.?P\.?F\.?\s*\(?%\)?)\s*[:\-]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*%?",
+    ]
+    amount_patterns = [
+        rf"(?:RETENCI[ÓO]N\s+I\.?R\.?P\.?F\.?|CUOTA\s+I\.?R\.?P\.?F\.?|IMPORTE\s+I\.?R\.?P\.?F\.?|DEDUCCI[ÓO]N\s+I\.?R\.?P\.?F\.?)\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"(?:IMPUESTO\s+SOBRE\s+LA\s+RENTA(?:\s+DE\s+LAS\s+PERSONAS\s+F[ÍI]SICAS)?)\s*[:\-]?\s*({_MONEY_TOKEN})",
+    ]
+    rate = _match_first_amount(text, rate_patterns)
+    amount = _match_first_amount(text, amount_patterns)
+
+    if amount is not None and rate is None:
+        if gross_salary > Decimal("0.00"):
+            rate = ((amount / gross_salary) * Decimal("100")).quantize(
+                _TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+            warnings.append("Porcentaje de IRPF inferido a partir de cuota y bruto.")
+        else:
+            rate = Decimal("0.00")
+    elif rate is not None and amount is None:
+        amount = ((gross_salary * rate) / Decimal("100")).quantize(
+            _TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+        warnings.append("Cuota de IRPF estimada a partir del porcentaje y salario bruto.")
+    elif rate is None and amount is None:
+        rate = Decimal("0.00")
+        amount = Decimal("0.00")
+        warnings.append("No se detectó retención de IRPF explícita; se estableció en 0,00 €.")
+
+    assert rate is not None and amount is not None
+    return rate, amount, warnings
+
+
+def parse_payroll_text(
+    text: str,
+    *,
+    source_filename: str = "",
+    document_sha256: str = "",
+) -> ParsedPayroll:
+    """Parse extracted text from a Spanish payroll PDF into a validated ParsedPayroll object."""
+    if not text or not text.strip():
+        raise PayrollParseError(
+            "El documento no contiene texto extraíble (¿PDF escaneado sin OCR?)."
+        )
+
+    detected_format = detect_payroll_format(text)
+    company_name = extract_company_name(text)
+    employee_nif = extract_employee_nif(text)
+    month, year, is_extra_pay = extract_period(text)
+
+    gross_patterns = [
+        rf"(?:A\.?\s*)?TOTAL\s+DEVENGADO\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"TOTAL\s+DEVENGOS\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"(?:SALARIO\s+BRUTO|TOTAL\s+BRUTO|IMPORTE\s+BRUTO|GROSS\s+PAY)\s*[:\-]?\s*({_MONEY_TOKEN})",
+    ]
+    gross_salary = _match_first_amount(text, gross_patterns)
+    if gross_salary is None:
+        raise PayrollParseError("No se encontró el campo 'Total Devengado' (Salario Bruto).")
+
+    ss_contribution = _extract_ss_contribution(text)
+    irpf_rate, irpf_amount, warnings = _extract_irpf(text, gross_salary)
+
+    net_patterns = [
+        rf"L[ÍI]QUIDO\s+TOTAL\s+A\s+PERCIBIR(?:\s*\(A\s*-\s*B\))?\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"TOTAL\s+L[ÍI]QUIDO\s+A\s+PERCIBIR\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"L[ÍI]QUIDO\s+A\s+PERCIBIR\s*[:\-]?\s*({_MONEY_TOKEN})",
+        rf"(?:SALARIO\s+NETO|TOTAL\s+NETO|IMPORTE\s+NETO|NET\s+PAY)\s*[:\-]?\s*({_MONEY_TOKEN})",
+    ]
+    net_salary = _match_first_amount(text, net_patterns)
+    if net_salary is None:
+        net_salary = max(Decimal("0.00"), gross_salary - ss_contribution - irpf_amount).quantize(
+            _TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+        warnings.append("Líquido a percibir calculado automáticamente (Bruto - SS - IRPF).")
+
+    # Arithmetic sanity check (allowing up to 1.50 € tolerance for rounding / minor deductions)
+    expected_net = (gross_salary - ss_contribution - irpf_amount).quantize(
+        _TWO_PLACES, rounding=ROUND_HALF_UP
+    )
+    diff = abs(expected_net - net_salary)
+    if diff > Decimal("1.50"):
+        warnings.append(
+            f"Descuadre aritmético de {diff:.2f} € entre "
+            f"(Bruto - SS - IRPF = {expected_net:.2f} €) y Líquido ({net_salary:.2f} €). "
+            "Puede deberse a anticipos o retribución en especie."
+        )
+
+    return ParsedPayroll(
+        company_name=company_name,
+        employee_nif=employee_nif,
+        year=year,
+        month=month,
+        is_extra_pay=is_extra_pay,
+        gross_salary=gross_salary,
+        ss_contribution=ss_contribution,
+        irpf_rate=irpf_rate,
+        irpf_amount=irpf_amount,
+        net_salary=net_salary,
+        detected_format=detected_format,
+        source_filename=source_filename,
+        document_sha256=document_sha256,
+        warnings=warnings,
+    )
+
+
+def parse_payroll_pdf(
+    pdf_source: bytes | Path | BinaryIO,
+    *,
+    filename: str = "",
+) -> ParsedPayroll:
+    """Read a Spanish payroll PDF via pdfplumber and parse all fiscal fields."""
+    if isinstance(pdf_source, Path):
+        raw_bytes = pdf_source.read_bytes()
+        resolved_name = filename or pdf_source.name
+    elif isinstance(pdf_source, bytes):
+        raw_bytes = pdf_source
+        resolved_name = filename
+    else:
+        raw_bytes = pdf_source.read()
+        resolved_name = filename
+
+    if not raw_bytes:
+        raise PayrollParseError("El archivo PDF está vacío.")
+
+    doc_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+
+    try:
+        with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
+            pages_text: list[str] = []
+            for page in pdf.pages:
+                extracted = page.extract_text(layout=True) or page.extract_text() or ""
+                if extracted.strip():
+                    pages_text.append(extracted)
+            full_text = "\n".join(pages_text)
+    except Exception as exc:
+        raise PayrollParseError(f"Error al leer el archivo PDF: {exc}") from exc
+
+    return parse_payroll_text(
+        full_text,
+        source_filename=resolved_name,
+        document_sha256=doc_sha256,
+    )
