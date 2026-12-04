@@ -52,6 +52,14 @@ class AuthenticationError(SecurityError):
     """Raised when credentials or JWT tokens are invalid or expired."""
 
 
+class EmailNotVerifiedError(AuthenticationError):
+    """Raised when a user tries to log in before confirming their email address."""
+
+
+class AdminAccessError(SecurityError):
+    """Raised when a non-admin user attempts to access RGPD administration endpoints."""
+
+
 class TenantAccessError(SecurityError):
     """Raised when a tenant attempts to access or mutate another tenant's resource."""
 
@@ -63,6 +71,17 @@ class TokenPayload:
     user_id: UUID
     email: str
     nif: str
+    role: str
+    issued_at: datetime
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class EmailVerificationPayload:
+    """Validated JWT claims for a single-purpose email confirmation link."""
+
+    user_id: UUID
+    email: str
     issued_at: datetime
     expires_at: datetime
 
@@ -180,6 +199,8 @@ def create_access_token(
     user_id: UUID,
     email: str,
     nif: str,
+    *,
+    role: str = "user",
     settings: Settings | None = None,
     expires_delta: timedelta | None = None,
 ) -> str:
@@ -192,6 +213,8 @@ def create_access_token(
         "sub": str(user_id),
         "email": email.lower().strip(),
         "nif": normalize_nif(nif),
+        "role": role,
+        "purpose": "access",
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
         "iss": "fiscal-payroll-tracker",
@@ -219,20 +242,77 @@ def decode_access_token(
             audience="authenticated",
             options={"require": ["sub", "exp", "iat"]},
         )
+        if decoded.get("purpose", "access") != "access":
+            raise AuthenticationError("Tipo de token inválido para sesión.")
         user_id = UUID(str(decoded["sub"]))
         email = str(decoded.get("email", ""))
         nif = str(decoded.get("nif", ""))
+        role = str(decoded.get("role", "user"))
         issued_at = datetime.fromtimestamp(int(decoded["iat"]), tz=UTC)
         expires_at = datetime.fromtimestamp(int(decoded["exp"]), tz=UTC)
         return TokenPayload(
             user_id=user_id,
             email=email,
             nif=nif,
+            role=role,
             issued_at=issued_at,
             expires_at=expires_at,
         )
     except (jwt.PyJWTError, ValueError, KeyError) as exc:
         raise AuthenticationError("Sesión inválida o expirada. Inicia sesión de nuevo.") from exc
+
+
+def create_email_verification_token(
+    user_id: UUID,
+    email: str,
+    *,
+    settings: Settings | None = None,
+    expires_delta: timedelta | None = None,
+) -> str:
+    """Issue a signed, single-purpose JWT token for confirming a user's email link."""
+    cfg = settings or get_settings()
+    now = datetime.now(UTC)
+    expire = now + (expires_delta or timedelta(hours=cfg.email_verification_token_expire_hours))
+
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "email": email.lower().strip(),
+        "purpose": "email_verification",
+        "iat": int(now.timestamp()),
+        "exp": int(expire.timestamp()),
+        "iss": "fiscal-payroll-tracker",
+        "aud": "email-verification",
+    }
+    return jwt.encode(payload, cfg.jwt_secret_key, algorithm=cfg.jwt_algorithm)
+
+
+def decode_email_verification_token(
+    token: str,
+    *,
+    settings: Settings | None = None,
+) -> EmailVerificationPayload:
+    """Verify and decode an email confirmation JWT link token."""
+    cfg = settings or get_settings()
+    try:
+        decoded: dict[str, Any] = jwt.decode(
+            token,
+            cfg.jwt_secret_key,
+            algorithms=[cfg.jwt_algorithm],
+            audience="email-verification",
+            options={"require": ["sub", "email", "purpose", "exp", "iat"]},
+        )
+        if decoded.get("purpose") != "email_verification":
+            raise AuthenticationError("El enlace de verificación no es válido.")
+        return EmailVerificationPayload(
+            user_id=UUID(str(decoded["sub"])),
+            email=str(decoded["email"]).lower().strip(),
+            issued_at=datetime.fromtimestamp(int(decoded["iat"]), tz=UTC),
+            expires_at=datetime.fromtimestamp(int(decoded["exp"]), tz=UTC),
+        )
+    except (jwt.PyJWTError, ValueError, KeyError) as exc:
+        raise AuthenticationError(
+            "El enlace de verificación es inválido o ha expirado. Solicita uno nuevo."
+        ) from exc
 
 
 class SupabaseAuthAdapter:

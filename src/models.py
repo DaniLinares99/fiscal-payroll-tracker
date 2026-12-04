@@ -40,6 +40,7 @@ class UserProfile(Base):
     __tablename__ = "user_profiles"
     __table_args__ = (
         CheckConstraint("annual_payments IN (12, 14)", name="ck_user_annual_payments"),
+        CheckConstraint("role IN ('user', 'admin')", name="ck_user_profiles_role"),
     )
 
     user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -47,6 +48,11 @@ class UserProfile(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
     nif: Mapped[str] = mapped_column(String(16), nullable=False, unique=True, index=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="user")
+    is_email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
     annual_payments: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=12)
     autonomous_region: Mapped[str] = mapped_column(
         String(64), nullable=False, default="Estatal (Referencia)"
@@ -62,6 +68,21 @@ class UserProfile(Base):
         back_populates="user",
         cascade="all, delete-orphan",
         passive_deletes=True,
+    )
+
+
+class AuditLog(Base):
+    """Privacy-preserving audit trail (stores UUIDs and action codes only — zero PII/salaries)."""
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    actor_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    details: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, index=True
     )
 
 
@@ -152,8 +173,54 @@ class UserProfileRead(BaseModel):
     email: EmailStr
     full_name: str
     nif: str
+    role: Literal["user", "admin"] = "user"
+    is_email_verified: bool = False
+    email_verified_at: datetime | None = None
     annual_payments: int
     autonomous_region: str
+    created_at: datetime
+
+
+class RegistrationResult(BaseModel):
+    """Result of registering a new tenant account."""
+
+    profile: UserProfileRead
+    requires_verification: bool
+    access_token: str | None = None
+    verification_token: str | None = None
+
+
+class AdminUserSummary(BaseModel):
+    """RGPD-minimized user directory row (Art. 5.1.c): NEVER includes full NIF or salary figures."""
+
+    user_id: UUID
+    email: EmailStr
+    masked_nif: str
+    role: Literal["user", "admin"]
+    is_email_verified: bool
+    payrolls_count: int
+    created_at: datetime
+
+
+class AdminPlatformMetrics(BaseModel):
+    """Aggregated non-personal platform metrics for RGPD-compliant administration."""
+
+    total_users: int
+    verified_users: int
+    unverified_users: int
+    total_payrolls_stored: int
+
+
+class AuditLogRead(BaseModel):
+    """Privacy-safe audit log event."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    actor_user_id: UUID | None
+    action: str
+    target_user_id: UUID | None
+    details: str
     created_at: datetime
 
 

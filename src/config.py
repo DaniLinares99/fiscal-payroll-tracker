@@ -21,6 +21,10 @@ class Settings(BaseSettings):
 
     app_name: str = Field(default="Fiscal Payroll Tracker")
     app_env: Literal["development", "staging", "production", "test"] = Field(default="development")
+    app_base_url: str = Field(
+        default="http://localhost:8501",
+        description="Public base URL used to build email verification links.",
+    )
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = Field(default="INFO")
 
     # Persistence (SQLite for local/CI, PostgreSQL/Supabase for production)
@@ -29,7 +33,7 @@ class Settings(BaseSettings):
         description="SQLAlchemy database connection URI.",
     )
 
-    # Authentication & JWT
+    # Authentication, RGPD Admin & Email Verification
     auth_provider: Literal["local", "supabase"] = Field(default="local")
     jwt_secret_key: str = Field(
         default="dev-only-insecure-secret-key-change-me-32chars!",
@@ -38,6 +42,20 @@ class Settings(BaseSettings):
     )
     jwt_algorithm: str = Field(default="HS256")
     jwt_access_token_expire_minutes: int = Field(default=60, ge=5, le=1440)
+    email_verification_token_expire_hours: int = Field(default=24, ge=1, le=168)
+    require_email_verification: bool = Field(default=True)
+    admin_emails: str = Field(
+        default="",
+        description="Comma-separated list of emails granted RGPD-minimized admin role.",
+    )
+
+    # Outbound Email Delivery (Resend HTTPS API or SMTP STARTTLS)
+    resend_api_key: str = Field(default="")
+    email_from: str = Field(default="Fiscal Payroll Tracker <onboarding@resend.dev>")
+    smtp_host: str = Field(default="")
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_user: str = Field(default="")
+    smtp_password: str = Field(default="")
 
     # Optional Supabase Auth configuration
     supabase_url: str = Field(default="")
@@ -67,6 +85,18 @@ class Settings(BaseSettings):
     def max_upload_size_bytes(self) -> int:
         """Return maximum allowed PDF upload size in bytes."""
         return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def admin_email_set(self) -> set[str]:
+        """Return normalized lowercase set of authorized administrator emails."""
+        return {item.strip().lower() for item in self.admin_emails.split(",") if item.strip()}
+
+    @property
+    def has_email_provider(self) -> bool:
+        """Return True if either Resend API or SMTP credentials are configured."""
+        return bool(
+            self.resend_api_key.strip() or (self.smtp_host.strip() and self.smtp_user.strip())
+        )
 
 
 @lru_cache(maxsize=1)

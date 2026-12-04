@@ -23,12 +23,14 @@ from pydantic import ValidationError  # noqa: E402
 
 from src.config import get_settings  # noqa: E402
 from src.database import (  # noqa: E402
+    AdminRepository,
     DatabaseManager,
     DuplicateRecordError,
     PayrollRepository,
     UserRepository,
 )
 from src.engine import compute_fiscal_summary  # noqa: E402
+from src.mailer import EmailDeliveryError, EmailService  # noqa: E402
 from src.models import (  # noqa: E402
     FiscalSummary,
     ParsedPayroll,
@@ -40,7 +42,9 @@ from src.models import (  # noqa: E402
 )
 from src.parser import PayrollParseError, parse_payroll_pdf  # noqa: E402
 from src.security import (  # noqa: E402
+    AdminAccessError,
     AuthenticationError,
+    EmailNotVerifiedError,
     NIFMismatchError,
     NIFValidationError,
     SecurityError,
@@ -216,28 +220,91 @@ def _get_authenticated_user(user_repo: UserRepository) -> UserProfileRead | None
     return profile
 
 
+def _handle_email_verification_link(user_repo: UserRepository) -> None:
+    raw_token = st.query_params.get("verify_token")
+    if not raw_token:
+        return
+    token = raw_token if isinstance(raw_token, str) else str(raw_token)
+    try:
+        verified_user = user_repo.verify_email_token(token)
+        st.success(
+            f"✅ Correo **{verified_user.email}** verificado correctamente. "
+            "Ya puedes iniciar sesión en tu cuenta segura."
+        )
+    except AuthenticationError as exc:
+        st.error(f"⚠️ {exc}")
+    finally:
+        st.query_params.clear()
+
+
+def _dispatch_verification_email(email: str, full_name: str, verification_token: str) -> None:
+    mailer = EmailService(settings=get_settings())
+    try:
+        dispatch = mailer.send_verification_email(
+            recipient_email=email,
+            recipient_name=full_name,
+            verification_token=verification_token,
+        )
+        if dispatch.sent:
+            st.success(
+                f"📧 Hemos enviado un enlace de verificación a **{email}**. "
+                "Revisa tu bandeja de entrada (y carpeta de spam) y haz clic en el enlace "
+                "para activar tu cuenta."
+            )
+        else:
+            st.info(dispatch.detail)
+            st.markdown(
+                f"[✅ Verificar cuenta (modo local)]({dispatch.verification_url})"
+            )
+    except EmailDeliveryError as exc:
+        st.error(f"Cuenta creada, pero no se pudo enviar el correo de verificación: {exc}")
+
+
 def _render_auth_screen(user_repo: UserRepository) -> None:
     st.title("💼 Fiscal Payroll Tracker")
     st.caption(
         "Plataforma SaaS multi-tenant para procesamiento seguro de nóminas españolas "
         "y seguimiento fiscal de IRPF y Seguridad Social."
     )
+    _handle_email_verification_link(user_repo)
 
     col_left, col_right = st.columns([1.15, 1], gap="large")
 
     with col_left:
         tab_login, tab_register = st.tabs(["🔐 Iniciar Sesión", "📝 Crear Cuenta"])
 
-        with tab_login, st.form("login_form"):
-            email = st.text_input("Correo electrónico", placeholder="tu.nombre@empresa.es")
-            password = st.text_input("Contraseña", type="password")
-            submitted = st.form_submit_button("Entrar", type="primary", use_container_width=True)
-            if submitted:
+        with tab_login:
+            with st.form("login_form"):
+                email = st.text_input("Correo electrónico", placeholder="tu.nombre@empresa.es")
+                password = st.text_input("Contraseña", type="password")
+                submitted = st.form_submit_button(
+                    "Entrar", type="primary", use_container_width=True
+                )
+                if submitted:
+                    try:
+                        _, token = user_repo.authenticate_user(email=email, password=password)
+                        st.session_state["access_token"] = token
+                        st.session_state.pop("pending_verification_email", None)
+                        st.rerun()
+                    except EmailNotVerifiedError as exc:
+                        st.session_state["pending_verification_email"] = email.strip().lower()
+                        st.warning(str(exc))
+                    except AuthenticationError as exc:
+                        st.error(str(exc))
+
+            pending_email = st.session_state.get("pending_verification_email")
+            if (
+                isinstance(pending_email, str)
+                and pending_email
+                and st.button(
+                    f"📧 Reenviar enlace de verificación a {pending_email}",
+                    use_container_width=True,
+                )
+            ):
                 try:
-                    _, token = user_repo.authenticate_user(email=email, password=password)
-                    st.session_state["access_token"] = token
-                    st.rerun()
-                except AuthenticationError as exc:
+                    prof, new_vtoken = user_repo.create_resend_verification_token(pending_email)
+                    _dispatch_verification_email(str(prof.email), prof.full_name, new_vtoken)
+                except (AuthenticationError, SecurityError) as exc:
                     st.error(str(exc))
 
         with tab_register, st.form("register_form"):
@@ -269,10 +336,18 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                         annual_payments=payments_literal,
                         autonomous_region=region,
                     )
-                    _, token = user_repo.register_user(payload)
-                    st.session_state["access_token"] = token
-                    st.success("Cuenta creada correctamente. Accediendo a tu espacio...")
-                    st.rerun()
+                    result = user_repo.register_user(payload)
+                    if result.requires_verification and result.verification_token is not None:
+                        st.session_state["pending_verification_email"] = str(result.profile.email)
+                        _dispatch_verification_email(
+                            str(result.profile.email),
+                            result.profile.full_name,
+                            result.verification_token,
+                        )
+                    elif result.access_token is not None:
+                        st.session_state["access_token"] = result.access_token
+                        st.success("Cuenta creada correctamente. Accediendo a tu espacio...")
+                        st.rerun()
                 except (NIFValidationError, DuplicateRecordError, SecurityError) as exc:
                     st.error(str(exc))
                 except ValidationError as exc:
@@ -280,15 +355,16 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                     st.error(f"Datos inválidos: {first_err}")
 
     with col_right:
-        st.subheader("Seguridad por Diseño")
+        st.subheader("Seguridad por Diseño (RGPD)")
         st.info(
             "- **Aislamiento Multi-Tenant (RLS):** Cada nómina está ligada a un `user_id` "
             "UUID inmutable y protegida con Row Level Security en PostgreSQL.\n"
-            "- **Validación Cruzada de NIF/NIE:** El extractor verifica que el NIF/NIE "
-            "del PDF coincida exactamente con tu perfil antes de guardar.\n"
-            "- **Sesiones JWT:** Autenticación stateless firmada con expiración controlada.\n"
-            "- **Motor Fiscal Español:** Acumulados YTD, tipo efectivo IRPF, rendimiento "
-            "neto previo y semáforo de previsión para la Declaración de la Renta."
+            "- **Verificación de Correo por Enlace Firmado:** Activación obligatoria con token "
+            "JWT de un solo propósito antes de acceder.\n"
+            "- **Validación Cruzada de NIF/NIE:** Bloquea automáticamente PDFs que no pertenezcan "
+            "al titular autenticado.\n"
+            "- **Derecho al Olvido (Art. 17 RGPD):** Borrado permanente en cascada de perfil "
+            "y nóminas disponible en cualquier momento."
         )
 
 
@@ -703,6 +779,117 @@ def _render_history_and_profile(
                 except (NIFValidationError, DuplicateRecordError, SecurityError) as exc:
                     st.error(str(exc))
 
+        st.divider()
+        st.subheader("⚠️ Derecho al Olvido (Art. 17 RGPD)")
+        st.caption(
+            "Puedes eliminar permanentemente tu perfil y todas tus nóminas almacenadas. "
+            "Esta acción es irreversible."
+        )
+        with st.form("self_delete_form"):
+            confirm_phrase = st.text_input(
+                "Escribe ELIMINAR para confirmar el borrado definitivo de tu cuenta"
+            )
+            if st.form_submit_button("🗑️ Eliminar mi cuenta permanentemente", type="secondary"):
+                if confirm_phrase.strip() != "ELIMINAR":
+                    st.warning("Debes escribir exactamente ELIMINAR para confirmar.")
+                else:
+                    try:
+                        user_repo.delete_own_account(user.user_id)
+                        st.session_state.clear()
+                        st.success("Cuenta y nóminas eliminadas permanentemente.")
+                        st.rerun()
+                    except TenantAccessError as exc:
+                        st.error(str(exc))
+
+
+def _render_admin_panel(user: UserProfileRead, admin_repo: AdminRepository) -> None:
+    st.header("🛡️ Administración (Cumplimiento RGPD)")
+    st.info(
+        "**Privacidad por Diseño (Art. 5.1.c y Art. 25 RGPD):** Este panel aplica minimización "
+        "estricta de datos. Como administrador puedes supervisar métricas agregadas, gestionar "
+        "cuentas inactivas/prueba y auditar acciones, pero **nunca** tienes acceso a nóminas, "
+        "importes salariales, retenciones IRPF ni NIFs completos."
+    )
+
+    try:
+        metrics = admin_repo.get_platform_metrics(user.user_id)
+        users = admin_repo.list_users_minimized(user.user_id)
+        logs = admin_repo.list_audit_logs(user.user_id, limit=30)
+    except AdminAccessError as exc:
+        st.error(str(exc))
+        return
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Cuentas Totales", str(metrics.total_users))
+    m2.metric("Emails Verificados", str(metrics.verified_users))
+    m3.metric("Pendientes de Verificar", str(metrics.unverified_users))
+    m4.metric("Nóminas Almacenadas", str(metrics.total_payrolls_stored))
+
+    st.subheader("Directorio Minimizado de Cuentas")
+    if users:
+        users_df = pd.DataFrame(
+            [
+                {
+                    "Email": str(u.email),
+                    "NIF (Enmascarado)": u.masked_nif,
+                    "Rol": u.role,
+                    "Verificado": "✅ Sí" if u.is_email_verified else "⏳ Pendiente",
+                    "N.º Nóminas": u.payrolls_count,
+                    "Alta": u.created_at.strftime("%Y-%m-%d %H:%M"),
+                }
+                for u in users
+            ]
+        )
+        st.dataframe(users_df, use_container_width=True, hide_index=True)
+
+        deletable = {
+            f"{u.email} ({u.masked_nif}) · {u.payrolls_count} nóminas": u.user_id
+            for u in users
+            if u.user_id != user.user_id
+        }
+        if deletable:
+            st.divider()
+            st.subheader("Supresión de Cuenta (Art. 17 RGPD / Limpieza)")
+            with st.form("admin_delete_user_form"):
+                selected_user = st.selectbox(
+                    "Selecciona cuenta a eliminar (borra perfil + nóminas en cascada)",
+                    list(deletable.keys()),
+                )
+                reason = st.text_input(
+                    "Motivo (se guarda en registro de auditoría sin PII)",
+                    value="Limpieza cuenta de prueba / solicitud Art. 17 RGPD",
+                )
+                if st.form_submit_button("🗑️ Eliminar cuenta seleccionada", type="secondary"):
+                    try:
+                        admin_repo.delete_user_account(
+                            actor_user_id=user.user_id,
+                            target_user_id=deletable[selected_user],
+                            reason=reason,
+                        )
+                        st.success("Cuenta eliminada en cascada y registrada en auditoría.")
+                        st.rerun()
+                    except (AdminAccessError, TenantAccessError, SecurityError) as exc:
+                        st.error(str(exc))
+
+    st.divider()
+    st.subheader("Registro de Auditoría (Sin PII)")
+    if not logs:
+        st.caption("Todavía no hay eventos de auditoría registrados.")
+    else:
+        logs_df = pd.DataFrame(
+            [
+                {
+                    "Fecha (UTC)": entry.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+                    "Acción": entry.action,
+                    "Actor UUID": str(entry.actor_user_id or "-"),
+                    "Target UUID": str(entry.target_user_id or "-"),
+                    "Detalle": entry.details,
+                }
+                for entry in logs
+            ]
+        )
+        st.dataframe(logs_df, use_container_width=True, hide_index=True)
+
 
 def main() -> None:
     """Entry point for the Streamlit multi-tenant application."""
@@ -717,6 +904,7 @@ def main() -> None:
     db_manager = _get_db_manager()
     user_repo = UserRepository(db_manager, settings=get_settings())
     payroll_repo = PayrollRepository(db_manager)
+    admin_repo = AdminRepository(db_manager)
 
     user = _get_authenticated_user(user_repo)
     if user is None:
@@ -728,10 +916,16 @@ def main() -> None:
     if current_year not in available_years:
         available_years = [current_year, *available_years]
 
+    nav_options = ["📊 Dashboard Fiscal", "📄 Subir Nómina (PDF)", "🗂️ Historial y Perfil"]
+    if user.role == "admin":
+        nav_options.append("🛡️ Administración (RGPD)")
+
     with st.sidebar:
         st.title("💼 Fiscal Tracker")
+        role_badge = " · ADMIN" if user.role == "admin" else ""
+        pill_text = f"🔒 Tenant RLS · NIF {mask_nif(user.nif)}{role_badge}"
         st.markdown(
-            f'<div class="security-pill">🔒 Tenant RLS · NIF {mask_nif(user.nif)}</div>',
+            f'<div class="security-pill">{pill_text}</div>',
             unsafe_allow_html=True,
         )
         st.write(f"**{user.full_name}**")
@@ -740,7 +934,7 @@ def main() -> None:
         selected_year = st.selectbox("Ejercicio fiscal", options=available_years, index=0)
         page = st.radio(
             "Navegación",
-            options=["📊 Dashboard Fiscal", "📄 Subir Nómina (PDF)", "🗂️ Historial y Perfil"],
+            options=nav_options,
             label_visibility="collapsed",
         )
         st.divider()
@@ -753,6 +947,8 @@ def main() -> None:
         _render_dashboard(user, year_payrolls, selected_year)
     elif page == "📄 Subir Nómina (PDF)":
         _render_upload_view(user, payroll_repo)
+    elif page == "🛡️ Administración (RGPD)":
+        _render_admin_panel(user, admin_repo)
     else:
         all_payrolls = payroll_repo.list_for_user(user.user_id)
         _render_history_and_profile(user, user_repo, payroll_repo, all_payrolls)

@@ -15,13 +15,23 @@ services:
     envVars:
       - key: APP_ENV
         value: production
+      - key: APP_BASE_URL
+        value: https://fiscal-payroll-tracker.onrender.com
       - key: AUTH_PROVIDER
         value: local
       - key: JWT_ALGORITHM
         value: HS256
       - key: JWT_ACCESS_TOKEN_EXPIRE_MINUTES
         value: "60"
+      - key: REQUIRE_EMAIL_VERIFICATION
+        value: "true"
       - key: JWT_SECRET_KEY
         generateValue: true
       - key: DATABASE_URL
         sync: false # Paste your Supabase Session Pooler URI (postgresql+psycopg://...)
+      - key: ADMIN_EMAILS
+        sync: false # Your administrator email(s), comma-separated
+      - key: RESEND_API_KEY
+        sync: false # Free Resend API key (or configure SMTP_* in Render dashboard)
+      - key: EMAIL_FROM
+        value: "Fiscal Payroll Tracker <onboarding@resend.dev>"

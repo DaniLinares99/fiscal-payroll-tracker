@@ -4,29 +4,40 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import Engine, create_engine, event, select, text
+from sqlalchemy import Engine, create_engine, event, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.config import Settings, get_settings
 from src.models import (
+    AdminPlatformMetrics,
+    AdminUserSummary,
+    AuditLog,
+    AuditLogRead,
     Base,
     Payroll,
     PayrollCreate,
     PayrollRead,
+    RegistrationResult,
     UserProfile,
     UserProfileRead,
     UserRegisterSchema,
 )
 from src.security import (
+    AdminAccessError,
     AuthenticationError,
+    EmailNotVerifiedError,
     SecurityError,
     TenantAccessError,
     create_access_token,
+    create_email_verification_token,
+    decode_email_verification_token,
     hash_password,
+    mask_nif,
     validate_spanish_nif,
     verify_document_nif_ownership,
     verify_password,
@@ -108,16 +119,23 @@ class UserRepository:
         self._db = db_manager
         self._settings = settings or get_settings()
 
-    def register_user(self, payload: UserRegisterSchema) -> tuple[UserProfileRead, str]:
-        """Register a new user with validated NIF/NIE and return (profile, access_token)."""
+    def register_user(self, payload: UserRegisterSchema) -> RegistrationResult:
+        """Register a new user with validated NIF/NIE and email verification workflow."""
         new_user_id = uuid4()
+        normalized_email = str(payload.email).lower().strip()
+        assigned_role = "admin" if normalized_email in self._settings.admin_email_set else "user"
+        requires_verification = self._settings.require_email_verification
         pwd_hash = hash_password(payload.password)
+
         user = UserProfile(
             user_id=new_user_id,
-            email=str(payload.email).lower().strip(),
+            email=normalized_email,
             password_hash=pwd_hash,
             full_name=payload.full_name.strip(),
             nif=payload.nif,
+            role=assigned_role,
+            is_email_verified=not requires_verification,
+            email_verified_at=None if requires_verification else datetime.now(UTC),
             annual_payments=payload.annual_payments,
             autonomous_region=payload.autonomous_region,
         )
@@ -131,31 +149,123 @@ class UserRepository:
                 "Ya existe una cuenta registrada con ese correo electrónico o NIF/NIE."
             ) from exc
 
-        token = create_access_token(
+        if requires_verification:
+            verification_token = create_email_verification_token(
+                user_id=profile.user_id,
+                email=str(profile.email),
+                settings=self._settings,
+            )
+            return RegistrationResult(
+                profile=profile,
+                requires_verification=True,
+                access_token=None,
+                verification_token=verification_token,
+            )
+
+        access_token = create_access_token(
             user_id=profile.user_id,
             email=str(profile.email),
             nif=profile.nif,
+            role=profile.role,
+            settings=self._settings,
+        )
+        return RegistrationResult(
+            profile=profile,
+            requires_verification=False,
+            access_token=access_token,
+            verification_token=None,
+        )
+
+    def verify_email_token(self, token: str) -> UserProfileRead:
+        """Validate a signed email confirmation link token and activate the user account."""
+        claims = decode_email_verification_token(token, settings=self._settings)
+        with self._db.session(tenant_user_id=claims.user_id) as session:
+            user = session.scalar(
+                select(UserProfile).where(
+                    UserProfile.user_id == claims.user_id,
+                    UserProfile.email == claims.email,
+                )
+            )
+            if user is None:
+                raise AuthenticationError("La cuenta asociada a este enlace ya no existe.")
+            if not user.is_email_verified:
+                user.is_email_verified = True
+                user.email_verified_at = datetime.now(UTC)
+                session.add(
+                    AuditLog(
+                        actor_user_id=user.user_id,
+                        action="EMAIL_VERIFIED",
+                        target_user_id=user.user_id,
+                        details="Email address verified via signed link",
+                    )
+                )
+            session.flush()
+            return UserProfileRead.model_validate(user)
+
+    def create_resend_verification_token(self, email: str) -> tuple[UserProfileRead, str]:
+        """Mint a fresh verification token for an existing unverified account."""
+        normalized_email = email.lower().strip()
+        with self._db.session() as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.email == normalized_email))
+            if user is None:
+                raise AuthenticationError("No existe ninguna cuenta con ese correo electrónico.")
+            if user.is_email_verified:
+                raise SecurityError("Este correo electrónico ya está verificado. Inicia sesión.")
+            profile = UserProfileRead.model_validate(user)
+
+        token = create_email_verification_token(
+            user_id=profile.user_id,
+            email=str(profile.email),
             settings=self._settings,
         )
         return profile, token
 
     def authenticate_user(self, email: str, password: str) -> tuple[UserProfileRead, str]:
-        """Verify email/password credentials and mint a signed JWT access token."""
+        """Verify email/password credentials, enforce email verification, and mint a JWT."""
         normalized_email = email.lower().strip()
         with self._db.session() as session:
             stmt = select(UserProfile).where(UserProfile.email == normalized_email)
             user = session.scalar(stmt)
             if user is None or not verify_password(password, user.password_hash):
                 raise AuthenticationError("Correo electrónico o contraseña incorrectos.")
+
+            if self._settings.require_email_verification and not user.is_email_verified:
+                raise EmailNotVerifiedError(
+                    "Debes confirmar tu correo electrónico desde el enlace enviado antes de entrar."
+                )
+
+            # Sync admin role from ADMIN_EMAILS env var (never allows self-escalation)
+            should_be_admin = normalized_email in self._settings.admin_email_set
+            if should_be_admin and user.role != "admin":
+                user.role = "admin"
+                session.flush()
+
             profile = UserProfileRead.model_validate(user)
 
         token = create_access_token(
             user_id=profile.user_id,
             email=str(profile.email),
             nif=profile.nif,
+            role=profile.role,
             settings=self._settings,
         )
         return profile, token
+
+    def delete_own_account(self, user_id: UUID) -> None:
+        """Permanently erase a user's own account and cascaded payrolls (Art. 17 RGPD)."""
+        with self._db.session(tenant_user_id=user_id) as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
+            if user is None:
+                raise TenantAccessError("Perfil de usuario no encontrado.")
+            session.add(
+                AuditLog(
+                    actor_user_id=user_id,
+                    action="USER_SELF_DELETE",
+                    target_user_id=user_id,
+                    details="Art. 17 RGPD self-service erasure (profile + cascaded payrolls)",
+                )
+            )
+            session.delete(user)
 
     def get_by_id(self, user_id: UUID) -> UserProfileRead | None:
         """Fetch an authenticated user's profile scoped by user_id."""
@@ -294,3 +404,111 @@ class PayrollRepository:
                     "Nómina no encontrada o sin permisos de acceso para este usuario."
                 )
             session.delete(row)
+
+
+class AdminRepository:
+    """RGPD-compliant administration repository (Art. 5.1.c Data Minimization & Art. 17 Erasure).
+
+    By architectural design, this repository NEVER queries payroll salary figures, tax rates,
+    PDF filenames, or exposes full NIF/NIE strings.
+    """
+
+    def __init__(self, db_manager: DatabaseManager) -> None:
+        self._db = db_manager
+
+    @staticmethod
+    def _assert_admin(session: Session, actor_user_id: UUID) -> UserProfile:
+        actor = session.scalar(select(UserProfile).where(UserProfile.user_id == actor_user_id))
+        if actor is None or actor.role != "admin":
+            raise AdminAccessError("Acceso denegado: se requiere rol de administrador autorizado.")
+        return actor
+
+    def get_platform_metrics(self, actor_user_id: UUID) -> AdminPlatformMetrics:
+        """Return aggregated non-personal operational counts across the platform."""
+        with self._db.session(tenant_user_id=actor_user_id) as session:
+            self._assert_admin(session, actor_user_id)
+            total_users = int(session.scalar(select(func.count(UserProfile.user_id))) or 0)
+            verified_users = int(
+                session.scalar(
+                    select(func.count(UserProfile.user_id)).where(
+                        UserProfile.is_email_verified.is_(True)
+                    )
+                )
+                or 0
+            )
+            total_payrolls = int(session.scalar(select(func.count(Payroll.id))) or 0)
+            return AdminPlatformMetrics(
+                total_users=total_users,
+                verified_users=verified_users,
+                unverified_users=max(0, total_users - verified_users),
+                total_payrolls_stored=total_payrolls,
+            )
+
+    def list_users_minimized(self, actor_user_id: UUID) -> list[AdminUserSummary]:
+        """Return RGPD-minimized user summaries (masked NIF + payroll count only)."""
+        with self._db.session(tenant_user_id=actor_user_id) as session:
+            self._assert_admin(session, actor_user_id)
+            stmt = (
+                select(
+                    UserProfile.user_id,
+                    UserProfile.email,
+                    UserProfile.nif,
+                    UserProfile.role,
+                    UserProfile.is_email_verified,
+                    UserProfile.created_at,
+                    func.count(Payroll.id).label("payrolls_count"),
+                )
+                .outerjoin(Payroll, Payroll.user_id == UserProfile.user_id)
+                .group_by(UserProfile.user_id)
+                .order_by(UserProfile.created_at.desc())
+            )
+            rows = session.execute(stmt).all()
+            return [
+                AdminUserSummary(
+                    user_id=row.user_id,
+                    email=row.email,
+                    masked_nif=mask_nif(row.nif),
+                    role=cast(Literal["user", "admin"], row.role),
+                    is_email_verified=bool(row.is_email_verified),
+                    payrolls_count=int(row.payrolls_count),
+                    created_at=row.created_at,
+                )
+                for row in rows
+            ]
+
+    def delete_user_account(
+        self,
+        actor_user_id: UUID,
+        target_user_id: UUID,
+        *,
+        reason: str = "Supresión administrativa (Art. 17 RGPD / limpieza cuenta prueba)",
+    ) -> None:
+        """Permanently delete a target user and cascade all payrolls with audit logging."""
+        if actor_user_id == target_user_id:
+            raise SecurityError(
+                "No puedes borrar tu propia cuenta de administrador desde el panel admin."
+            )
+        with self._db.session(tenant_user_id=actor_user_id) as session:
+            self._assert_admin(session, actor_user_id)
+            target = session.scalar(
+                select(UserProfile).where(UserProfile.user_id == target_user_id)
+            )
+            if target is None:
+                raise TenantAccessError("Cuenta de usuario no encontrada.")
+            session.add(
+                AuditLog(
+                    actor_user_id=actor_user_id,
+                    action="ADMIN_DELETE_USER",
+                    target_user_id=target_user_id,
+                    details=reason[:255],
+                )
+            )
+            session.delete(target)
+
+    def list_audit_logs(self, actor_user_id: UUID, *, limit: int = 50) -> list[AuditLogRead]:
+        """Return recent privacy-safe audit events (UUIDs + action codes only)."""
+        with self._db.session(tenant_user_id=actor_user_id) as session:
+            self._assert_admin(session, actor_user_id)
+            stmt = select(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit)
+            rows = session.scalars(stmt).all()
+            return [AuditLogRead.model_validate(row) for row in rows]
