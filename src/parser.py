@@ -426,6 +426,12 @@ def parse_payroll_pdf(
     except Exception as exc:
         raise PayrollParseError(f"Error al leer el archivo PDF: {exc}") from exc
 
+    if not full_text.strip():
+        raise PayrollParseError(
+            "No se detectó texto seleccionable en este PDF (posible nómina escaneada como "
+            "imagen). Puedes registrarla igualmente desde la pestaña «✍️ Registro Manual»."
+        )
+
     return parse_payroll_text(
         full_text,
         source_filename=resolved_name,

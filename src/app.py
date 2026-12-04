@@ -10,7 +10,7 @@ import zipfile
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from uuid import UUID
 
 _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -27,6 +27,7 @@ from pydantic import ValidationError  # noqa: E402
 from src.config import get_settings  # noqa: E402
 from src.database import (  # noqa: E402
     AdminRepository,
+    DatabaseLoginRateLimiter,
     DatabaseManager,
     DuplicateRecordError,
     PayrollRepository,
@@ -50,7 +51,6 @@ from src.security import (  # noqa: E402
     AdminAccessError,
     AuthenticationError,
     EmailNotVerifiedError,
-    LoginRateLimiter,
     NIFMismatchError,
     NIFValidationError,
     RateLimitError,
@@ -107,8 +107,8 @@ def _get_db_manager() -> DatabaseManager:
 
 
 @st.cache_resource
-def _get_rate_limiter() -> LoginRateLimiter:
-    return LoginRateLimiter(max_attempts=5, window_seconds=900)
+def _get_rate_limiter() -> DatabaseLoginRateLimiter:
+    return DatabaseLoginRateLimiter(_get_db_manager(), max_attempts=5, window_seconds=900)
 
 
 def _build_demo_batch_zip(user: UserProfileRead) -> bytes:
@@ -949,6 +949,7 @@ def _render_dashboard(
     user: UserProfileRead,
     payrolls: list[PayrollRead],
     selected_year: int,
+    all_payrolls: list[PayrollRead] | None = None,
 ) -> None:
     head_left, head_right = st.columns([3, 1])
     head_left.header(f"📊 Dashboard Fiscal — Ejercicio {selected_year}")
@@ -1130,76 +1131,221 @@ def _render_dashboard(
             sim.retention_label,
         )
 
+    if all_payrolls:
+        yearly_totals: dict[int, dict[str, Decimal]] = {}
+        for rec in all_payrolls:
+            bucket = yearly_totals.setdefault(
+                rec.year,
+                {
+                    "gross": Decimal("0.00"),
+                    "net": Decimal("0.00"),
+                    "irpf": Decimal("0.00"),
+                    "ss": Decimal("0.00"),
+                },
+            )
+            bucket["gross"] += rec.gross_salary
+            bucket["net"] += rec.net_salary
+            bucket["irpf"] += rec.irpf_amount
+            bucket["ss"] += rec.ss_contribution
+
+        if len(yearly_totals) >= 2:
+            st.divider()
+            st.subheader("📈 Comparativa Interanual (Evolución Bruto · Neto · IRPF)")
+            sorted_years = sorted(yearly_totals.keys())
+            yoy_df = pd.DataFrame(
+                [
+                    {
+                        "Ejercicio": str(yr),
+                        "Bruto (€)": float(yearly_totals[yr]["gross"]),
+                        "Neto (€)": float(yearly_totals[yr]["net"]),
+                        "IRPF (€)": float(yearly_totals[yr]["irpf"]),
+                    }
+                    for yr in sorted_years
+                ]
+            )
+            fig_yoy = go.Figure()
+            fig_yoy.add_trace(
+                go.Bar(
+                    name="Bruto Anual",
+                    x=yoy_df["Ejercicio"],
+                    y=yoy_df["Bruto (€)"],
+                    marker_color="#f59e0b",
+                )
+            )
+            fig_yoy.add_trace(
+                go.Bar(
+                    name="Neto Anual",
+                    x=yoy_df["Ejercicio"],
+                    y=yoy_df["Neto (€)"],
+                    marker_color="#10b981",
+                )
+            )
+            fig_yoy.add_trace(
+                go.Bar(
+                    name="IRPF Retenido",
+                    x=yoy_df["Ejercicio"],
+                    y=yoy_df["IRPF (€)"],
+                    marker_color="#ef4444",
+                )
+            )
+            fig_yoy.update_layout(
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                font={"color": "#E2E8F0"},
+                barmode="group",
+                xaxis={"title": "Ejercicio fiscal", "gridcolor": "rgba(148,163,184,0.12)"},
+                yaxis={"title": "Importe acumulado (€)", "gridcolor": "rgba(148,163,184,0.12)"},
+                legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 0},
+                margin={"l": 20, "r": 20, "t": 35, "b": 20},
+                height=360,
+            )
+            st.plotly_chart(fig_yoy, use_container_width=True)
+
+
+def _render_manual_payroll_form(user: UserProfileRead, payroll_repo: PayrollRepository) -> None:
+    """Allow manual payroll registration (ideal for scanned PDFs or quick bonus entries)."""
+    st.caption(
+        f"Registra manualmente una nómina escaneada o paga extraordinaria vinculada a tu "
+        f"NIF/NIE **{mask_nif(user.nif)}**."
+    )
+    with st.form("manual_payroll_form"):
+        c1, c2, c3 = st.columns([2, 1, 1])
+        m_company = c1.text_input("Empresa / Razón Social", placeholder="Empresa S.L.")
+        m_month = c2.number_input("Mes", min_value=1, max_value=12, value=datetime.now().month)
+        m_year = c3.number_input("Año", min_value=2000, max_value=2100, value=datetime.now().year)
+        m_extra = st.checkbox("Es Paga Extraordinaria", value=False)
+
+        n1, n2, n3, n4, n5 = st.columns(5)
+        m_gross = n1.number_input(
+            "Bruto (€)", min_value=0.0, value=2500.0, step=50.0, format="%.2f"
+        )
+        m_ss = n2.number_input(
+            "Seg. Social (€)", min_value=0.0, value=160.0, step=5.0, format="%.2f"
+        )
+        m_irpf_rate = n3.number_input(
+            "IRPF (%)", min_value=0.0, max_value=60.0, value=16.0, step=0.5, format="%.2f"
+        )
+        m_irpf_amt = n4.number_input(
+            "IRPF (€)", min_value=0.0, value=400.0, step=10.0, format="%.2f"
+        )
+        m_net = n5.number_input("Neto (€)", min_value=0.0, value=1940.0, step=50.0, format="%.2f")
+
+        if st.form_submit_button(
+            "💾 Guardar Nómina Manual en mi Espacio Seguro",
+            type="primary",
+            use_container_width=True,
+        ):
+            try:
+                payload = PayrollCreate(
+                    company_name=m_company,
+                    employee_nif=user.nif,
+                    year=int(m_year),
+                    month=int(m_month),
+                    is_extra_pay=m_extra,
+                    gross_salary=Decimal(f"{m_gross:.2f}"),
+                    ss_contribution=Decimal(f"{m_ss:.2f}"),
+                    irpf_rate=Decimal(f"{m_irpf_rate:.2f}"),
+                    irpf_amount=Decimal(f"{m_irpf_amt:.2f}"),
+                    net_salary=Decimal(f"{m_net:.2f}"),
+                    source_filename="registro_manual",
+                )
+                payroll_repo.create_for_user(
+                    user_id=user.user_id,
+                    authenticated_user_nif=user.nif,
+                    payload=payload,
+                )
+                st.success("Nómina registrada manualmente con éxito en tu cuenta aislada.")
+            except (DuplicateRecordError, NIFMismatchError, SecurityError, ValidationError) as exc:
+                st.error(str(exc))
+
 
 def _render_upload_view(user: UserProfileRead, payroll_repo: PayrollRepository) -> None:
     settings = get_settings()
-    st.header("📄 Procesamiento Seguro de Nóminas (PDF)")
+    st.header("📄 Procesamiento Seguro de Nóminas (PDF y Manual)")
     st.caption(
         f"Validación cruzada antierror activa para el NIF/NIE **{mask_nif(user.nif)}**. "
         "Cualquier documento cuyo titular no coincida será bloqueado automáticamente."
     )
 
-    with st.expander("🧪 Generar PDFs de demostración (individual o lote multi-mes)"):
-        st.write(
-            "Descarga PDFs sintéticos en formato Sage español con tu propio NIF (caso válido), "
-            "con NIF ajeno (bloqueo antierror) o un lote ZIP de 4 meses con 2 pagadores."
-        )
-        d1, d2, d3 = st.columns(3)
-        valid_pdf = _build_demo_payroll_pdf(
-            company="Tech Iberia Cloud S.L.",
-            employee_name=user.full_name,
-            employee_nif=user.nif,
-            month_name="marzo",
-            year=datetime.now().year,
-            gross="3.200,00",
-            ss="206,40",
-            irpf_rate="18,00",
-            irpf_amount="576,00",
-            net="2.417,60",
-        )
-        foreign_nif = "00000000T" if user.nif != "00000000T" else "00000001R"
-        invalid_pdf = _build_demo_payroll_pdf(
-            company="Empresa Ajena S.A.",
-            employee_name="Otro Trabajador",
-            employee_nif=foreign_nif,
-            month_name="marzo",
-            year=datetime.now().year,
-            gross="2.800,00",
-            ss="180,60",
-            irpf_rate="16,00",
-            irpf_amount="448,00",
-            net="2.171,40",
-        )
-        batch_zip = _build_demo_batch_zip(user)
-        d1.download_button(
-            "⬇️ PDF válido (tu NIF)",
-            data=valid_pdf,
-            file_name="nomina_demo_valida.pdf",
-            mime="application/pdf",
-            use_container_width=True,
-        )
-        d2.download_button(
-            "⬇️ PDF ajeno (test bloqueo)",
-            data=invalid_pdf,
-            file_name="nomina_demo_nif_ajeno.pdf",
-            mime="application/pdf",
-            use_container_width=True,
-        )
-        d3.download_button(
-            "📦 ZIP 4 meses (2 pagadores)",
-            data=batch_zip,
-            file_name="lote_4_nominas_demo.zip",
-            mime="application/zip",
-            use_container_width=True,
-        )
+    tab_pdf, tab_manual = st.tabs(["📤 Subir Nóminas (PDF)", "✍️ Registro Manual"])
 
-    uploaded_files = st.file_uploader(
-        "Selecciona una o varias nóminas en PDF (Sage, A3Nom, Meta4, Workday o estándar ES)",
-        type=["pdf"],
-        accept_multiple_files=True,
-    )
-    if not uploaded_files:
-        return
+    with tab_manual:
+        _render_manual_payroll_form(user, payroll_repo)
+
+    with tab_pdf:
+        if settings.enable_demo_tools or user.role == "admin":
+            with st.expander("🧪 Generar PDFs de demostración (individual o lote multi-mes)"):
+                st.write(
+                    "Descarga PDFs sintéticos en formato Sage español con tu propio NIF "
+                    "(caso válido), con NIF ajeno (bloqueo antierror) o un lote ZIP de 4 meses "
+                    "con 2 pagadores."
+                )
+                d1, d2, d3 = st.columns(3)
+                valid_pdf = _build_demo_payroll_pdf(
+                    company="Tech Iberia Cloud S.L.",
+                    employee_name=user.full_name,
+                    employee_nif=user.nif,
+                    month_name="marzo",
+                    year=datetime.now().year,
+                    gross="3.200,00",
+                    ss="206,40",
+                    irpf_rate="18,00",
+                    irpf_amount="576,00",
+                    net="2.417,60",
+                )
+                foreign_nif = "00000000T" if user.nif != "00000000T" else "00000001R"
+                invalid_pdf = _build_demo_payroll_pdf(
+                    company="Empresa Ajena S.A.",
+                    employee_name="Otro Trabajador",
+                    employee_nif=foreign_nif,
+                    month_name="marzo",
+                    year=datetime.now().year,
+                    gross="2.800,00",
+                    ss="180,60",
+                    irpf_rate="16,00",
+                    irpf_amount="448,00",
+                    net="2.171,40",
+                )
+                batch_zip = _build_demo_batch_zip(user)
+                d1.download_button(
+                    "⬇️ PDF válido (tu NIF)",
+                    data=valid_pdf,
+                    file_name="nomina_demo_valida.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                )
+                d2.download_button(
+                    "⬇️ PDF ajeno (test bloqueo)",
+                    data=invalid_pdf,
+                    file_name="nomina_demo_nif_ajeno.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                )
+                d3.download_button(
+                    "📦 ZIP 4 meses (2 pagadores)",
+                    data=batch_zip,
+                    file_name="lote_4_nominas_demo.zip",
+                    mime="application/zip",
+                    use_container_width=True,
+                )
+
+        uploaded_files = st.file_uploader(
+            "Selecciona una o varias nóminas en PDF (Sage, A3Nom, Meta4, Workday o estándar ES)",
+            type=["pdf"],
+            accept_multiple_files=True,
+        )
+        if not uploaded_files:
+            return
+        _process_uploaded_pdfs(user, payroll_repo, uploaded_files)
+
+
+def _process_uploaded_pdfs(
+    user: UserProfileRead,
+    payroll_repo: PayrollRepository,
+    uploaded_files: list[Any],
+) -> None:
+    settings = get_settings()
 
     if len(uploaded_files) > 1:
         st.subheader(f"📦 Procesamiento por Lotes ({len(uploaded_files)} archivos)")
@@ -1640,20 +1786,44 @@ def _render_admin_panel(user: UserProfileRead, admin_repo: AdminRepository) -> N
 
     st.subheader("Directorio Minimizado de Cuentas")
     if users:
-        users_df = pd.DataFrame(
-            [
-                {
-                    "Email": str(u.email),
-                    "NIF (Enmascarado)": u.masked_nif,
-                    "Rol": u.role,
-                    "Verificado": "✅ Sí" if u.is_email_verified else "⏳ Pendiente",
-                    "N.º Nóminas": u.payrolls_count,
-                    "Alta": u.created_at.strftime("%Y-%m-%d %H:%M"),
-                }
-                for u in users
-            ]
+        f1, f2 = st.columns([2, 1])
+        search_q = f1.text_input(
+            "🔍 Buscar por correo electrónico",
+            placeholder="ejemplo@empresa.es",
+            key="admin_user_search",
         )
-        st.dataframe(users_df, use_container_width=True, hide_index=True)
+        status_filter = f2.selectbox(
+            "Estado de verificación",
+            options=["Todas", "Verificadas", "Pendientes"],
+            key="admin_user_status",
+        )
+        filtered_users = [
+            u
+            for u in users
+            if (not search_q.strip() or search_q.strip().lower() in str(u.email).lower())
+            and (
+                status_filter == "Todas"
+                or (status_filter == "Verificadas" and u.is_email_verified)
+                or (status_filter == "Pendientes" and not u.is_email_verified)
+            )
+        ]
+        if not filtered_users:
+            st.caption("No hay cuentas que coincidan con el filtro aplicado.")
+        else:
+            users_df = pd.DataFrame(
+                [
+                    {
+                        "Email": str(u.email),
+                        "NIF (Enmascarado)": u.masked_nif,
+                        "Rol": u.role,
+                        "Verificado": "✅ Sí" if u.is_email_verified else "⏳ Pendiente",
+                        "N.º Nóminas": u.payrolls_count,
+                        "Alta": u.created_at.strftime("%Y-%m-%d %H:%M"),
+                    }
+                    for u in filtered_users
+                ]
+            )
+            st.dataframe(users_df, use_container_width=True, hide_index=True)
 
         deletable = {
             f"{u.email} ({u.masked_nif}) · {u.payrolls_count} nóminas": u.user_id
@@ -1689,6 +1859,15 @@ def _render_admin_panel(user: UserProfileRead, admin_repo: AdminRepository) -> N
     if not logs:
         st.caption("Todavía no hay eventos de auditoría registrados.")
     else:
+        action_types = ["Todas", *sorted({entry.action for entry in logs})]
+        selected_action = st.selectbox(
+            "Filtrar eventos por acción",
+            options=action_types,
+            key="admin_audit_filter",
+        )
+        filtered_logs = [
+            entry for entry in logs if selected_action == "Todas" or entry.action == selected_action
+        ]
         logs_df = pd.DataFrame(
             [
                 {
@@ -1698,7 +1877,7 @@ def _render_admin_panel(user: UserProfileRead, admin_repo: AdminRepository) -> N
                     "Target UUID": str(entry.target_user_id or "-"),
                     "Detalle": entry.details,
                 }
-                for entry in logs
+                for entry in filtered_logs
             ]
         )
         st.dataframe(logs_df, use_container_width=True, hide_index=True)
@@ -1707,10 +1886,16 @@ def _render_admin_panel(user: UserProfileRead, admin_repo: AdminRepository) -> N
 def main() -> None:
     """Entry point for the Streamlit multi-tenant application."""
     st.set_page_config(
-        page_title="Fiscal Payroll Tracker",
+        page_title="Fiscal Payroll Tracker — Control de Nóminas, IRPF y Renta España",
         page_icon="💼",
         layout="wide",
         initial_sidebar_state="expanded",
+        menu_items={
+            "About": (
+                "Fiscal Payroll Tracker — Plataforma SaaS multi-tenant (RGPD + PostgreSQL RLS) "
+                "para nóminas españolas, cálculo IRPF por CCAA y alerta Art. 96 LIRPF."
+            ),
+        },
     )
     _inject_custom_css()
 
@@ -1760,8 +1945,9 @@ def main() -> None:
             st.rerun()
 
     if page == "📊 Dashboard Fiscal":
-        year_payrolls = payroll_repo.list_for_user(user.user_id, year=selected_year)
-        _render_dashboard(user, year_payrolls, selected_year)
+        all_user_payrolls = payroll_repo.list_for_user(user.user_id)
+        year_payrolls = [p for p in all_user_payrolls if p.year == selected_year]
+        _render_dashboard(user, year_payrolls, selected_year, all_payrolls=all_user_payrolls)
     elif page == "📄 Subir Nómina (PDF)":
         _render_upload_view(user, payroll_repo)
     elif page == "🛡️ Administración (RGPD)":

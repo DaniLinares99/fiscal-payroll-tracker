@@ -12,6 +12,7 @@ import pytest
 from src.config import Settings
 from src.database import (
     AdminRepository,
+    DatabaseLoginRateLimiter,
     DatabaseManager,
     DuplicateRecordError,
     PayrollRepository,
@@ -487,6 +488,32 @@ def test_rls_migration_sql_contains_required_policies() -> None:
     assert "is_email_verified" in sql_002
     assert "audit_logs" in sql_002
     assert "FORCE ROW LEVEL SECURITY" in sql_002
+
+    sql_003 = Path("migrations/003_security_lockdown_and_rate_limiter.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "login_attempts" in sql_003
+    assert "REVOKE ALL ON TABLE public.payrolls" in sql_003
+
+
+def test_database_rate_limiter_persists_across_restarts(
+    isolated_db: tuple[
+        DatabaseManager, UserRepository, PayrollRepository, AdminRepository, Settings
+    ],
+) -> None:
+    db_manager, _, _, _, _ = isolated_db
+    limiter_instance_a = DatabaseLoginRateLimiter(db_manager, max_attempts=3, window_seconds=900)
+    for _ in range(3):
+        limiter_instance_a.record_failure("persist@empresa.es")
+
+    # Simulate a Render restart / cold start with a brand-new limiter instance
+    limiter_instance_b = DatabaseLoginRateLimiter(db_manager, max_attempts=3, window_seconds=900)
+    with pytest.raises(RateLimitError):
+        limiter_instance_b.check_allowed("persist@empresa.es")
+
+    # Clearing on success unlocks across instances too
+    limiter_instance_b.record_success("persist@empresa.es")
+    limiter_instance_a.check_allowed("persist@empresa.es")
 
 
 def test_payroll_update_tenant_isolation(

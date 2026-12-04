@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     # Fiscal & upload controls
     default_annual_payments: Literal[12, 14] = Field(default=12)
     max_upload_size_mb: int = Field(default=10, ge=1, le=50)
+    enable_demo_tools: bool = Field(
+        default=True,
+        description="Show synthetic demo PDF generators to non-admin users (ideal for showcases).",
+    )
 
     @field_validator("database_url")
     @classmethod

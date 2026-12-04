@@ -10,7 +10,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import Lock
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 import httpx
@@ -109,6 +109,14 @@ class PasswordResetPayload:
     password_fingerprint: str
     issued_at: datetime
     expires_at: datetime
+
+
+class RateLimiterProtocol(Protocol):
+    """Contract shared by in-memory and database-backed login rate limiters."""
+
+    def check_allowed(self, identifier: str, *, now: datetime | None = None) -> None: ...
+    def record_failure(self, identifier: str, *, now: datetime | None = None) -> None: ...
+    def record_success(self, identifier: str) -> None: ...
 
 
 class LoginRateLimiter:

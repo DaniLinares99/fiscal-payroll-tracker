@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import Engine, create_engine, event, func, select, text
+from sqlalchemy import Engine, create_engine, delete, event, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -19,6 +20,7 @@ from src.models import (
     AuditLog,
     AuditLogRead,
     Base,
+    LoginAttempt,
     Payroll,
     PayrollCreate,
     PayrollRead,
@@ -32,7 +34,8 @@ from src.security import (
     AdminAccessError,
     AuthenticationError,
     EmailNotVerifiedError,
-    LoginRateLimiter,
+    RateLimiterProtocol,
+    RateLimitError,
     SecurityError,
     TenantAccessError,
     create_access_token,
@@ -117,6 +120,78 @@ class DatabaseManager:
         self.engine.dispose()
 
 
+class DatabaseLoginRateLimiter:
+    """Persistent sliding-window brute-force limiter stored in PostgreSQL/SQLite.
+
+    Stores only the SHA-256 digest of the normalized email address (zero PII)
+    so lockouts survive Render cold starts, redeploys, and multi-worker instances.
+    """
+
+    def __init__(
+        self,
+        db_manager: DatabaseManager,
+        *,
+        max_attempts: int = 5,
+        window_seconds: int = 900,
+    ) -> None:
+        self._db = db_manager
+        self._max_attempts = max_attempts
+        self._window_seconds = window_seconds
+
+    @staticmethod
+    def _hash_identifier(identifier: str) -> str:
+        normalized = identifier.lower().strip()
+        return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _ensure_utc(dt: datetime) -> datetime:
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+    def check_allowed(self, identifier: str, *, now: datetime | None = None) -> None:
+        """Raise RateLimitError if failed attempts in the active window reached max_attempts."""
+        email_hash = self._hash_identifier(identifier)
+        ts = self._ensure_utc(now or datetime.now(UTC))
+        cutoff = ts - timedelta(seconds=self._window_seconds)
+
+        with self._db.session() as session:
+            session.execute(
+                delete(LoginAttempt).where(
+                    LoginAttempt.email_hash == email_hash,
+                    LoginAttempt.attempted_at < cutoff,
+                )
+            )
+            timestamps = list(
+                session.scalars(
+                    select(LoginAttempt.attempted_at)
+                    .where(
+                        LoginAttempt.email_hash == email_hash,
+                        LoginAttempt.attempted_at >= cutoff,
+                    )
+                    .order_by(LoginAttempt.attempted_at.asc())
+                ).all()
+            )
+
+        if len(timestamps) >= self._max_attempts:
+            oldest = self._ensure_utc(timestamps[0])
+            retry_after = int(
+                max(1.0, (oldest + timedelta(seconds=self._window_seconds) - ts).total_seconds())
+            )
+            raise RateLimitError(retry_after_seconds=retry_after)
+
+    def record_failure(self, identifier: str, *, now: datetime | None = None) -> None:
+        """Persist a failed login attempt timestamp for the hashed identifier."""
+        email_hash = self._hash_identifier(identifier)
+        ts = self._ensure_utc(now or datetime.now(UTC))
+        with self._db.session() as session:
+            session.add(LoginAttempt(email_hash=email_hash, attempted_at=ts))
+
+    def record_success(self, identifier: str) -> None:
+        """Clear failed login attempts after a successful authentication or password reset."""
+        email_hash = self._hash_identifier(identifier)
+        with self._db.session() as session:
+            session.execute(delete(LoginAttempt).where(LoginAttempt.email_hash == email_hash))
+
+
 class UserRepository:
     """Tenant profile persistence and local JWT authentication service."""
 
@@ -124,11 +199,13 @@ class UserRepository:
         self,
         db_manager: DatabaseManager,
         settings: Settings | None = None,
-        rate_limiter: LoginRateLimiter | None = None,
+        rate_limiter: RateLimiterProtocol | None = None,
     ) -> None:
         self._db = db_manager
         self._settings = settings or get_settings()
-        self._rate_limiter = rate_limiter or LoginRateLimiter()
+        self._rate_limiter: RateLimiterProtocol = rate_limiter or DatabaseLoginRateLimiter(
+            db_manager
+        )
 
     def register_user(self, payload: UserRegisterSchema) -> RegistrationResult:
         """Register a new user with validated NIF/NIE and email verification workflow."""
