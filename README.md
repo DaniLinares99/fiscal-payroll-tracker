@@ -1,6 +1,7 @@
 # 💼 Fiscal Payroll Tracker
 
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-Render%20(EU)-10B981?logo=render&logoColor=white)](https://fiscal-payroll-tracker.onrender.com)
+[![Landing SEO](https://img.shields.io/badge/Landing-FiscalTracker-059669?logo=cloudflare&logoColor=white)](https://fiscaltracker-landing.onrender.com)
+[![Live Demo](https://img.shields.io/badge/Live%20App-Render%20(EU)-10B981?logo=render&logoColor=white)](https://fiscal-payroll-tracker.onrender.com)
 [![CI](https://github.com/DaniLinares99/fiscal-payroll-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/DaniLinares99/fiscal-payroll-tracker/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Typing](https://img.shields.io/badge/mypy-strict-blue)](pyproject.toml)
@@ -22,12 +23,12 @@ Construida bajo principios de **arquitectura limpia**, **tipado estricto (`mypy 
 
 | Módulo | Funcionalidad |
 | :--- | :--- |
-| **🔒 Aislamiento Multi-Tenant (RLS)** | Cada entidad (`user_profiles`, `payrolls`, `audit_logs`) queda vinculada a un `user_id` UUID inmutable. PostgreSQL aplica **Row Level Security (`FORCE ROW LEVEL SECURITY`)** mediante `auth.uid() = user_id` y triggers que impiden modificar `user_id`. |
-| **🛡️ Validación Cruzada Antierror y Auth** | Algoritmo oficial **módulo 23** para NIF/NIE (bloqueando PDFs ajenos), verificación de email por enlace JWT de propósito único, recuperación de contraseña stateless de **un solo uso** (`pwd_fp`) y protección anti fuerza bruta (`LoginRateLimiter`). |
-| **🏛️ Administración RGPD (Art. 5, 17 y 25)** | Panel de administración con **minimización estricta** (métricas agregadas, NIF enmascarado y conteo de nóminas — cero acceso a salarios/PDFs), auditoría sin PII y **Derecho al Olvido** en cascada. |
-| **📄 Extractor Multi-ERP + Batch Upload (`parser.py`)** | Motor `pdfplumber` + regex compatible con **Sage**, **A3Nom**, **Meta4**, **Workday** y estándar ES, sanitización `Decimal` (`2.450,50 €` → `2450.50`) y **subida masiva por lotes** con validación NIF por archivo. |
-| **📊 Motor Fiscal LIRPF + Simulador (`engine.py`)** | Acumulados **YTD**, tipo efectivo, rendimiento neto previo (`Bruto - SS`), escalas estatal + autonómicas (Madrid, Cataluña, Andalucía, C. Valenciana, Galicia), **alerta multi-pagador (Art. 96)**, cálculo de **% IRPF para meses restantes**, **Semáforo de Retención** y simulador interactivo «Qué pasa si…». |
-| **📑 Informe Fiscal PDF + Dashboard (`report.py`, `app.py`)** | Interfaz Streamlit + Plotly, generador integrado de lote ZIP demo (4 meses, 2 pagadores), exportación CSV y **descarga en 1 clic de Informe Fiscal Anual en PDF** listo para gestor o Renta. |
+| **🔒 Aislamiento Multi-Tenant (RLS)** | Cada entidad (`user_profiles`, `payrolls`, `audit_logs`, `login_attempts`) queda vinculada a `user_id` UUID inmutable. PostgreSQL aplica **Row Level Security (`FORCE ROW LEVEL SECURITY`)**, triggers inmutables y **Data API pública revocada** (0 alertas en Supabase Security Advisor). |
+| **🛡️ Validación Cruzada Antierror y Auth** | Algoritmo oficial **módulo 23** para NIF/NIE (bloqueando PDFs ajenos), verificación de email por enlace JWT de propósito único, recuperación de contraseña stateless de **un solo uso** (`pwd_fp`) y **rate limiter persistente en PostgreSQL** (`DatabaseLoginRateLimiter`, SHA-256 sin PII). |
+| **🏛️ Administración y Derechos RGPD (Arts. 5, 17, 20 y 25)** | Panel de administración con **minimización estricta**, buscador y filtros de auditoría (cero acceso a salarios/PDFs), **exportación portable JSON (Art. 20)** y **Derecho al Olvido en cascada (Art. 17)**. |
+| **📄 Extractor Multi-ERP + Alta Manual (`parser.py`)** | Motor `pdfplumber` + regex compatible con **Sage**, **A3Nom**, **Meta4**, **Workday**, plantillas corporativas tabulares multipágina (incluyendo retribución en especie e ingresos a cuenta), **subida masiva por lotes**, **edición de nóminas** y **registro manual** para PDFs escaneados. |
+| **📊 Motor Fiscal LIRPF + Comparativa YoY (`engine.py`)** | Acumulados **YTD**, medias mensuales, carga fiscal total, 18 escalas estatal + autonómicas, **alerta multi-pagador (Art. 96)**, cálculo de **% IRPF para meses restantes**, **Semáforo de Retención**, **comparativa interanual** y simulador interactivo «Qué pasa si…». |
+| **📑 UI FinTech Oscura + Landing SEO + PDF (`app.py`, `landing/`)** | Tema oscuro FinTech, gráficas Plotly transparentes, **Landing Page SEO estática** (Open Graph, JSON-LD, `sitemap.xml`), exportación CSV/JSON y **descarga en 1 clic de Informe Fiscal Anual en PDF**. |
 
 ---
 

@@ -24,7 +24,7 @@ services:
       - key: JWT_ACCESS_TOKEN_EXPIRE_MINUTES
         value: "60"
       - key: REQUIRE_EMAIL_VERIFICATION
-        value: "true"
+        value: "false" # Flip to "true" once fiscaltracker.es is verified in Resend
       - key: ENABLE_DEMO_TOOLS
         value: "true"
       - key: JWT_SECRET_KEY
@@ -36,4 +36,4 @@ services:
       - key: RESEND_API_KEY
         sync: false # Free Resend API key (or configure SMTP_* in Render dashboard)
       - key: EMAIL_FROM
-        value: "Fiscal Payroll Tracker <onboarding@resend.dev>"
+        value: "FiscalTracker <no-reply@fiscaltracker.es>"

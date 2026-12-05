@@ -989,6 +989,28 @@ def _render_dashboard(
         f"Rend. neto previo: {_format_eur(summary.net_work_income_pre_reductions)}",
     )
 
+    if summary.months_covered > 0 and summary.total_gross > Decimal("0.00"):
+        months_dec = Decimal(summary.months_covered)
+        avg_gross = (summary.total_gross / months_dec).quantize(Decimal("0.01"))
+        avg_net = (summary.total_net / months_dec).quantize(Decimal("0.01"))
+        total_burden_pct = (
+            (summary.total_irpf + summary.total_ss) / summary.total_gross * Decimal("100")
+        ).quantize(Decimal("0.01"))
+        rate_gap = (summary.effective_irpf_rate - summary.projected_effective_rate_needed).quantize(
+            Decimal("0.01")
+        )
+        gap_sign = "+" if rate_gap >= Decimal("0.00") else ""
+
+        a1, a2, a3, a4 = st.columns(4)
+        a1.metric("Bruto Medio / Mes", _format_eur(avg_gross))
+        a2.metric("Neto Medio / Mes", _format_eur(avg_net))
+        a3.metric("Carga Total (IRPF + SS)", f"{total_burden_pct:.2f}%")
+        a4.metric(
+            "IRPF Actual vs. Objetivo",
+            f"{summary.effective_irpf_rate:.2f}%",
+            f"{gap_sign}{rate_gap:.2f} pp vs. {summary.projected_effective_rate_needed:.2f}%",
+        )
+
     _render_traffic_light(summary)
 
     if summary.multi_payer_alert:
@@ -1573,7 +1595,19 @@ def _render_history_and_profile(
                     for p in all_payrolls
                 ]
             )
-            st.dataframe(table_df.drop(columns=["ID"]), use_container_width=True, hide_index=True)
+            st.dataframe(
+                table_df.drop(columns=["ID"]),
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Año": st.column_config.NumberColumn("Año", format="%d"),
+                    "Bruto (€)": st.column_config.NumberColumn("Bruto (€)", format="%.2f €"),
+                    "SS (€)": st.column_config.NumberColumn("SS (€)", format="%.2f €"),
+                    "IRPF (%)": st.column_config.NumberColumn("IRPF (%)", format="%.2f %%"),
+                    "IRPF (€)": st.column_config.NumberColumn("IRPF (€)", format="%.2f €"),
+                    "Neto (€)": st.column_config.NumberColumn("Neto (€)", format="%.2f €"),
+                },
+            )
 
             csv_buffer = io.StringIO()
             table_df.drop(columns=["ID"]).to_csv(csv_buffer, index=False)
