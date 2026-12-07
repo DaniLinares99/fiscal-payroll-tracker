@@ -703,6 +703,23 @@ def test_oncall_hourly_by_day_mode_and_split_overtime_multipliers() -> None:
     # (40000 / 1768) * (2*2.50 + 2*1.75) = 22.624434... * 8.5 = 192.31 EUR
     assert audit.theoretical_overtime_eur == Decimal("192.31")
 
+    # 7-day rotation crossing 8 calendar dates (Dec 7 08:00 -> Dec 14 07:59 Madrid = 167.98h)
+    week_shift = ShiftReadSchema(
+        id=uuid4(),
+        user_id=uid,
+        starts_at=datetime(2026, 12, 7, 7, 0, tzinfo=UTC),
+        ends_at=datetime(2026, 12, 14, 6, 59, tzinfo=UTC),
+        shift_type="standby",
+        source="manual",
+        external_uid="",
+        notes="7-day week",
+    )
+    week_audit = compute_monthly_oncall_audit(
+        year=2026, month=12, config=cfg, shifts=[week_shift], callouts=[], payrolls=[]
+    )
+    assert week_audit.standby_days == 7
+    assert week_audit.standby_hours == Decimal("167.98")
+
 
 def test_change_password_ics_export_and_spa_refresh(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

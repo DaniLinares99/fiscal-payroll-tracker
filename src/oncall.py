@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -172,6 +173,7 @@ class MonthlyOnCallAudit:
     year: int
     month: int
     standby_days: int
+    standby_hours: Decimal
     overtime_hours: Decimal
     theoretical_standby_eur: Decimal
     theoretical_overtime_eur: Decimal
@@ -287,10 +289,12 @@ def compute_monthly_oncall_audit(
     standby_dates: set[date] = set()
     standby_hours_by_day: dict[date, Decimal] = {}
     standby_hours_total = Decimal("0.00")
+    computed_shift_days = 0
     overtime_hours_total = Decimal("0.00")
     overtime_eur_total = Decimal("0.00")
 
     for sh in shifts:
+        shift_standby_hrs = Decimal("0.00")
         for local_day, hrs in _split_interval_by_day(sh.starts_at, sh.ends_at):
             if local_day.year != year or local_day.month != month:
                 continue
@@ -300,10 +304,15 @@ def compute_monthly_oncall_audit(
                     standby_hours_by_day.get(local_day, Decimal("0.00")) + hrs
                 )
                 standby_hours_total += hrs
+                shift_standby_hrs += hrs
             else:
                 mult = _overtime_multiplier_for_day(local_day, config, holidays)
                 overtime_hours_total += hrs
                 overtime_eur_total += hrs * hourly_rate * mult
+        if shift_standby_hrs > Decimal("0"):
+            computed_shift_days += math.ceil(float(shift_standby_hrs / Decimal("24")))
+
+    standby_days = min(len(standby_dates), computed_shift_days) if standby_dates else 0
 
     for co in callouts:
         if not co.is_billable_overtime:
@@ -346,7 +355,8 @@ def compute_monthly_oncall_audit(
         return MonthlyOnCallAudit(
             year=year,
             month=month,
-            standby_days=len(standby_dates),
+            standby_days=standby_days,
+            standby_hours=_q(standby_hours_total),
             overtime_hours=_q(overtime_hours_total),
             theoretical_standby_eur=standby_eur,
             theoretical_overtime_eur=overtime_eur,
@@ -377,7 +387,7 @@ def compute_monthly_oncall_audit(
         draft = (
             f"Asunto: Revisión de pluses de guardia y horas extra ({month:02d}/{year})\n\n"
             f"Hola equipo de RRHH / Nóminas,\n\n"
-            f"Al conciliar mis turnos de disponibilidad ({len(standby_dates)} días) y horas extra "
+            f"Al conciliar mis turnos de disponibilidad ({standby_days} días) y horas extra "
             f"({_q(overtime_hours_total)} h) de {month:02d}/{year} frente a la nómina "
             f"de {target_month:02d}/{target_year}, he detectado una diferencia pendiente de "
             f"{missing:.2f} €:\n"
@@ -394,7 +404,8 @@ def compute_monthly_oncall_audit(
     return MonthlyOnCallAudit(
         year=year,
         month=month,
-        standby_days=len(standby_dates),
+        standby_days=standby_days,
+        standby_hours=_q(standby_hours_total),
         overtime_hours=_q(overtime_hours_total),
         theoretical_standby_eur=standby_eur,
         theoretical_overtime_eur=overtime_eur,

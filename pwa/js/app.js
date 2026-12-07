@@ -632,7 +632,7 @@ function renderOncallView(es) {
       </div>
       ${aud ? `
         <div class="kpi-grid">
-          <div class="kpi-card"><div class="kpi-label">${es ? "Días de Guardia" : "Standby Days"}</div><div class="kpi-val">${aud.standby_days}</div></div>
+          <div class="kpi-card"><div class="kpi-label">${es ? "Días de Guardia" : "Standby Days"}</div><div class="kpi-val">${aud.standby_days}</div><div class="kpi-sub">${Number(aud.standby_hours || 0).toFixed(2).replace(".", ",")} h</div></div>
           <div class="kpi-card"><div class="kpi-label">${es ? "Horas Extra" : "Overtime Hours"}</div><div class="kpi-val">${Number(aud.overtime_hours || 0).toFixed(2).replace(".", ",")} h</div></div>
           <div class="kpi-card"><div class="kpi-label">${es ? "Devengo Teórico" : "Theoretical Accrual"}</div><div class="kpi-val sensitive">${eur(aud.theoretical_total_eur)}</div><div class="kpi-sub">${es ? "Guardias:" : "Standby:"} ${eur(aud.theoretical_standby_eur || 0)} · Extra: ${eur(aud.theoretical_overtime_eur || 0)}</div></div>
           <div class="kpi-card"><div class="kpi-label">${es ? "Diferencia Nómina" : "Payslip Difference"}</div><div class="kpi-val sensitive">${eur(aud.discrepancy_eur)}</div><div style="margin-top:0.3rem;">${oncallStatusBadge(aud.status, es)}</div></div>
