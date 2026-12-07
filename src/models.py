@@ -244,9 +244,6 @@ class OnCallRateConfig(Base):
         Numeric(4, 2), nullable=False, default=Decimal("2.00")
     )
     standby_billing_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="daily")
-    standby_billing_mode: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="daily"
-    )
     standby_weekday_rate: Mapped[Decimal] = mapped_column(
         Numeric(8, 2), nullable=False, default=Decimal("30.00")
     )
