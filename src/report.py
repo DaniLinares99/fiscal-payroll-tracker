@@ -30,10 +30,7 @@ _MONTH_NAMES: dict[int, str] = {
 def _safe_latin1(text: str) -> str:
     """Convert text safely for built-in Helvetica PDF fonts (replacing € and unsupported chars)."""
     replaced = (
-        text.replace("€", "EUR")
-        .replace("\u2014", "-")
-        .replace("\u2013", "-")
-        .replace("≤", "<=")
+        text.replace("€", "EUR").replace("\u2014", "-").replace("\u2013", "-").replace("≤", "<=")
     )
     return replaced.encode("latin-1", errors="replace").decode("latin-1")
 

@@ -41,6 +41,9 @@ class UserProfile(Base):
     __table_args__ = (
         CheckConstraint("annual_payments IN (12, 14)", name="ck_user_annual_payments"),
         CheckConstraint("role IN ('user', 'admin')", name="ck_user_profiles_role"),
+        CheckConstraint(
+            "dependents_count >= 0 AND dependents_count <= 10", name="ck_user_dependents_count"
+        ),
     )
 
     user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -57,6 +60,8 @@ class UserProfile(Base):
     autonomous_region: Mapped[str] = mapped_column(
         String(64), nullable=False, default="Estatal (Referencia)"
     )
+    is_beckham_regime: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    dependents_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
@@ -165,6 +170,8 @@ class UserRegisterSchema(BaseModel):
     nif: str = Field(min_length=9, max_length=16)
     annual_payments: Literal[12, 14] = Field(default=12)
     autonomous_region: str = Field(default="Estatal (Referencia)", max_length=64)
+    is_beckham_regime: bool = Field(default=False)
+    dependents_count: int = Field(default=0, ge=0, le=10)
 
     @field_validator("nif")
     @classmethod
@@ -191,6 +198,8 @@ class UserProfileRead(BaseModel):
     email_verified_at: datetime | None = None
     annual_payments: int
     autonomous_region: str
+    is_beckham_regime: bool = False
+    dependents_count: int = 0
     created_at: datetime
 
 
@@ -327,6 +336,8 @@ class FiscalSummary(BaseModel):
 
     year: int
     autonomous_region: str = "Estatal (Referencia)"
+    is_beckham_regime: bool = False
+    dependents_count: int = 0
     payrolls_count: int
     months_covered: int
     total_gross: Decimal

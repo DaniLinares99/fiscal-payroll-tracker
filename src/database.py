@@ -226,6 +226,8 @@ class UserRepository:
             email_verified_at=None if requires_verification else datetime.now(UTC),
             annual_payments=payload.annual_payments,
             autonomous_region=payload.autonomous_region,
+            is_beckham_regime=payload.is_beckham_regime,
+            dependents_count=payload.dependents_count,
         )
         try:
             with self._db.session(tenant_user_id=new_user_id) as session:
@@ -424,6 +426,8 @@ class UserRepository:
         nif: str | None = None,
         annual_payments: int | None = None,
         autonomous_region: str | None = None,
+        is_beckham_regime: bool | None = None,
+        dependents_count: int | None = None,
     ) -> UserProfileRead:
         """Update mutable user profile attributes while keeping user_id strictly immutable."""
         with self._db.session(tenant_user_id=user_id) as session:
@@ -444,6 +448,12 @@ class UserRepository:
                 user.annual_payments = annual_payments
             if autonomous_region is not None:
                 user.autonomous_region = autonomous_region.strip()
+            if is_beckham_regime is not None:
+                user.is_beckham_regime = is_beckham_regime
+            if dependents_count is not None:
+                if not 0 <= dependents_count <= 10:
+                    raise SecurityError("El número de descendientes debe estar entre 0 y 10.")
+                user.dependents_count = dependents_count
 
             try:
                 session.flush()

@@ -9,11 +9,13 @@ from uuid import uuid4
 from src.engine import (
     compute_art20_work_reduction,
     compute_fiscal_summary,
+    compute_personal_and_family_minimum,
     compute_progressive_irpf_quota,
     estimate_annual_irpf_liability,
     evaluate_retention_traffic_light,
     simulate_what_if_scenario,
 )
+from src.i18n import t
 from src.models import PayrollRead, RetentionStatus, UserProfileRead
 from src.report import generate_annual_fiscal_report_pdf
 
@@ -231,3 +233,35 @@ def test_multipayer_art96_alert_what_if_and_pdf_report() -> None:
     pdf_bytes = generate_annual_fiscal_report_pdf(user, summary, [p1, p2])
     assert pdf_bytes.startswith(b"%PDF-")
     assert len(pdf_bytes) > 1500
+
+
+def test_beckham_law_flat_24_percent_and_600k_threshold() -> None:
+    assert estimate_annual_irpf_liability(
+        Decimal("100000.00"),
+        Decimal("5000.00"),
+        is_beckham_regime=True,
+    ) == Decimal("24000.00")
+    # 600,000 EUR at 24% (144,000) + 100,000 EUR excess at 47% (47,000) = 191,000 EUR
+    assert estimate_annual_irpf_liability(
+        Decimal("700000.00"),
+        Decimal("0.00"),
+        is_beckham_regime=True,
+    ) == Decimal("191000.00")
+
+
+def test_dependents_reduce_estimated_liability() -> None:
+    base = estimate_annual_irpf_liability(Decimal("40000.00"), Decimal("2580.00"))
+    with_kids = estimate_annual_irpf_liability(
+        Decimal("40000.00"),
+        Decimal("2580.00"),
+        dependents_count=2,
+    )
+    assert with_kids < base
+    assert compute_personal_and_family_minimum(0) == Decimal("5550.00")
+    assert compute_personal_and_family_minimum(2) == Decimal("10650.00")
+
+
+def test_i18n_returns_both_languages_and_falls_back() -> None:
+    assert t("tab_login", "es") == "Iniciar Sesión"
+    assert t("tab_login", "en") == "Sign In"
+    assert t("missing_key_xyz", "en") == "missing_key_xyz"

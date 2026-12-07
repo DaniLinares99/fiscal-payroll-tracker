@@ -93,6 +93,17 @@ AUTONOMIC_IRPF_BRACKETS: dict[str, TaxBrackets] = {
 # Statutory LIRPF parameters (general taxpayer, single, < 65 years)
 GENERAL_WORK_EXPENSES_DEDUCTION = Decimal("2000.00")  # Art. 19.2.f LIRPF
 PERSONAL_MINIMUM_ALLOWANCE = Decimal("5550.00")  # Art. 57 LIRPF
+DEPENDENTS_ALLOWANCES: tuple[Decimal, ...] = (
+    Decimal("2400.00"),  # 1st child (Art. 58 LIRPF)
+    Decimal("2700.00"),  # 2nd child
+    Decimal("4000.00"),  # 3rd child
+    Decimal("4500.00"),  # 4th and subsequent children
+)
+
+# Art. 93 LIRPF Special Expat Regime ("Ley Beckham")
+BECKHAM_THRESHOLD = Decimal("600000.00")
+BECKHAM_LOWER_RATE = Decimal("0.24")
+BECKHAM_UPPER_RATE = Decimal("0.47")
 
 # Art. 20 LIRPF low-income work reduction thresholds (2024/2025/2026)
 ART20_LOWER_THRESHOLD = Decimal("14852.00")
@@ -157,22 +168,41 @@ def compute_art20_work_reduction(net_work_income_after_expenses: Decimal) -> Dec
     return Decimal("0.00")
 
 
+def compute_personal_and_family_minimum(dependents_count: int = 0) -> Decimal:
+    """Compute statutory AEAT personal + dependents allowance (Arts. 57 & 58 LIRPF)."""
+    total = PERSONAL_MINIMUM_ALLOWANCE
+    for idx in range(max(0, dependents_count)):
+        allowance = DEPENDENTS_ALLOWANCES[min(idx, len(DEPENDENTS_ALLOWANCES) - 1)]
+        total += allowance
+    return _quantize(total)
+
+
 def estimate_annual_irpf_liability(
     annual_gross: Decimal,
     annual_ss: Decimal,
     *,
     autonomous_region: str = "Estatal (Referencia)",
+    is_beckham_regime: bool = False,
+    dependents_count: int = 0,
 ) -> Decimal:
-    """Estimate total annual Spanish IRPF liability (cuota íntegra estatal + autonómica).
+    """Estimate total annual Spanish IRPF liability (General LIRPF or Art. 93 Beckham Law).
 
-    Pipeline (LIRPF):
+    General Pipeline (LIRPF):
       1. Rendimiento neto previo = Bruto - Cotizaciones SS
       2. Gastos deducibles generales (Art. 19.2.f) = 2.000,00 €
       3. Reducción rendimientos del trabajo (Art. 20) si aplica
-      4. Cuota íntegra = Cuota Estatal + Cuota Autonómica (descontando Mínimo Personal 5.550 €)
+      4. Cuota íntegra = Cuota Estatal + Cuota Autonómica (descontando Mínimo Personal + Familiar)
+
+    Beckham Law (Art. 93 LIRPF):
+      - Flat 24% on gross salary up to 600.000,00 € and 47% on any excess above 600.000,00 €.
     """
     if annual_gross <= Decimal("0.00"):
         return Decimal("0.00")
+
+    if is_beckham_regime:
+        lower_slice = min(annual_gross, BECKHAM_THRESHOLD)
+        upper_slice = max(Decimal("0.00"), annual_gross - BECKHAM_THRESHOLD)
+        return _quantize((lower_slice * BECKHAM_LOWER_RATE) + (upper_slice * BECKHAM_UPPER_RATE))
 
     rendimiento_previo = max(Decimal("0.00"), annual_gross - annual_ss)
     rendimiento_neto = max(Decimal("0.00"), rendimiento_previo - GENERAL_WORK_EXPENSES_DEDUCTION)
@@ -182,7 +212,8 @@ def estimate_annual_irpf_liability(
     autonomic_brackets = AUTONOMIC_IRPF_BRACKETS.get(
         autonomous_region, AUTONOMIC_IRPF_BRACKETS["Estatal (Referencia)"]
     )
-    min_base = min(base_liquidable, PERSONAL_MINIMUM_ALLOWANCE)
+    personal_family_min = compute_personal_and_family_minimum(dependents_count)
+    min_base = min(base_liquidable, personal_family_min)
 
     state_quota = max(
         Decimal("0.00"),
@@ -258,6 +289,8 @@ def compute_fiscal_summary(
     year: int,
     annual_payments: int = 12,
     autonomous_region: str = "Estatal (Referencia)",
+    is_beckham_regime: bool = False,
+    dependents_count: int = 0,
 ) -> FiscalSummary:
     """Compute YTD fiscal totals, effective IRPF rate, and end-of-year Renta projection."""
     year_payrolls = [p for p in payrolls if p.year == year]
@@ -267,6 +300,8 @@ def compute_fiscal_summary(
         return FiscalSummary(
             year=year,
             autonomous_region=autonomous_region,
+            is_beckham_regime=is_beckham_regime,
+            dependents_count=dependents_count,
             payrolls_count=0,
             months_covered=0,
             total_gross=Decimal("0.00"),
@@ -367,6 +402,8 @@ def compute_fiscal_summary(
         annual_gross=projected_annual_gross,
         annual_ss=projected_annual_ss,
         autonomous_region=autonomous_region,
+        is_beckham_regime=is_beckham_regime,
+        dependents_count=dependents_count,
     )
     projected_rate_needed = (
         _quantize((estimated_liability / projected_annual_gross) * _HUNDRED)
@@ -425,6 +462,8 @@ def compute_fiscal_summary(
     return FiscalSummary(
         year=year,
         autonomous_region=autonomous_region,
+        is_beckham_regime=is_beckham_regime,
+        dependents_count=dependents_count,
         payrolls_count=payrolls_count,
         months_covered=distinct_months,
         total_gross=total_gross,
@@ -477,6 +516,8 @@ def simulate_what_if_scenario(
         annual_gross=sim_gross,
         annual_ss=sim_ss,
         autonomous_region=summary.autonomous_region,
+        is_beckham_regime=summary.is_beckham_regime,
+        dependents_count=summary.dependents_count,
     )
     sim_delta = _quantize(sim_withheld - sim_liability)
     sim_net = _quantize(max(Decimal("0.00"), sim_gross - sim_ss - sim_withheld))

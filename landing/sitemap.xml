@@ -1,9 +1,32 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://fiscaltracker.es/</loc>
-    <lastmod>2026-12-05</lastmod>
+    <xhtml:link rel="alternate" hreflang="es" href="https://fiscaltracker.es/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://fiscaltracker.es/en/" />
+    <lastmod>2026-12-07</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://fiscaltracker.es/en/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://fiscaltracker.es/en/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://fiscaltracker.es/" />
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://fiscaltracker.es/privacidad.html</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.4</priority>
+  </url>
+  <url>
+    <loc>https://fiscaltracker.es/en/privacy.html</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.4</priority>
   </url>
 </urlset>

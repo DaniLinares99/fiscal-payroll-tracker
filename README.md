@@ -1,7 +1,7 @@
 # 💼 Fiscal Payroll Tracker
 
-[![Landing SEO](https://img.shields.io/badge/Landing-FiscalTracker-059669?logo=cloudflare&logoColor=white)](https://fiscaltracker-landing.onrender.com)
-[![Live Demo](https://img.shields.io/badge/Live%20App-Render%20(EU)-10B981?logo=render&logoColor=white)](https://fiscal-payroll-tracker.onrender.com)
+[![Landing SEO](https://img.shields.io/badge/Landing-fiscaltracker.es-059669?logo=cloudflare&logoColor=white)](https://fiscaltracker.es)
+[![Live Demo](https://img.shields.io/badge/Live%20App-app.fiscaltracker.es-10B981?logo=render&logoColor=white)](https://app.fiscaltracker.es)
 [![CI](https://github.com/DaniLinares99/fiscal-payroll-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/DaniLinares99/fiscal-payroll-tracker/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Typing](https://img.shields.io/badge/mypy-strict-blue)](pyproject.toml)

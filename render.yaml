@@ -16,7 +16,7 @@ services:
       - key: APP_ENV
         value: production
       - key: APP_BASE_URL
-        value: https://fiscal-payroll-tracker.onrender.com
+        value: https://app.fiscaltracker.es
       - key: AUTH_PROVIDER
         value: local
       - key: JWT_ALGORITHM

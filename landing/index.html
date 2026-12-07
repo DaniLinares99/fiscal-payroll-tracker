@@ -9,15 +9,19 @@
   <meta name="author" content="Daniel Linares" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://fiscaltracker.es/" />
+  <link rel="alternate" hreflang="es" href="https://fiscaltracker.es/" />
+  <link rel="alternate" hreflang="en" href="https://fiscaltracker.es/en/" />
+  <link rel="alternate" hreflang="x-default" href="https://fiscaltracker.es/" />
 
   <!-- Open Graph / LinkedIn / WhatsApp -->
   <meta property="og:type" content="website" />
   <meta property="og:locale" content="es_ES" />
+  <meta property="og:locale:alternate" content="en_US" />
   <meta property="og:site_name" content="FiscalTracker" />
   <meta property="og:title" content="FiscalTracker — Inteligencia Fiscal y Control de Nóminas Españolas" />
-  <meta property="og:description" content="Sube tus nóminas en PDF, controla tu retención IRPF por CCAA, detecta el riesgo de dos pagadores (Art. 96 LIRPF) y descarga tu informe fiscal anual con aislamiento PostgreSQL RLS." />
+  <meta property="og:description" content="Sube tus nóminas en PDF, controla tu retención IRPF por CCAA (o Ley Beckham 24%), detecta el riesgo de dos pagadores (Art. 96 LIRPF) y descarga tu informe fiscal anual con aislamiento PostgreSQL RLS." />
   <meta property="og:url" content="https://fiscaltracker.es/" />
-  <meta property="og:image" content="https://fiscaltracker-landing.onrender.com/og-preview.jpg" />
+  <meta property="og:image" content="https://fiscaltracker.es/og-preview.jpg" />
   <meta property="og:image:width" content="1376" />
   <meta property="og:image:height" content="768" />
   <meta property="og:image:alt" content="FiscalTracker — Panel FinTech de análisis de nóminas e IRPF en España" />
@@ -25,8 +29,8 @@
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="FiscalTracker — Control de Nóminas e IRPF en España" />
-  <meta name="twitter:description" content="Adelántate a la Declaración de la Renta: análisis automático de nóminas PDF, 18 escalas autonómicas LIRPF y privacidad RGPD por diseño." />
-  <meta name="twitter:image" content="https://fiscaltracker-landing.onrender.com/og-preview.jpg" />
+  <meta name="twitter:description" content="Adelántate a la Declaración de la Renta: análisis automático de nóminas PDF, 18 escalas autonómicas LIRPF, Ley Beckham 24% y privacidad RGPD por diseño." />
+  <meta name="twitter:image" content="https://fiscaltracker.es/og-preview.jpg" />
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230B1120'/%3E%3Cpath d='M16 5L7 9v6.5C7 21.8 10.8 27 16 28.5 21.2 27 25 21.8 25 15.5V9l-9-4z' stroke='%2310B981' stroke-width='2.2' fill='none'/%3E%3Cpath d='M11.5 18l3-3 2.5 2.2 3.8-4.4' stroke='%2334D399' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
 
@@ -466,8 +470,9 @@
         <a href="#funcionalidades">Funcionalidades</a>
         <a href="#seguridad">Seguridad RGPD</a>
         <a href="#faq">Preguntas frecuentes</a>
+        <a href="./en/" lang="en" style="padding: 0.25rem 0.6rem; border: 1px solid var(--border); border-radius: 8px; font-size: 0.84rem;">🇬🇧 EN</a>
       </nav>
-      <a class="btn btn-primary" href="https://fiscal-payroll-tracker.onrender.com" rel="noopener">
+      <a class="btn btn-primary" href="https://app.fiscaltracker.es" rel="noopener">
         Abrir App →
       </a>
     </div>
@@ -486,11 +491,11 @@
             Sube tus nóminas españolas en PDF (individuales o por lotes), proyecta tu resultado real de IRPF en las 18 Comunidades Autónomas y recibe alertas automáticas si cambias de empresa o te retienen de menos.
           </p>
           <div class="hero-actions">
-            <a class="btn btn-primary" href="https://fiscal-payroll-tracker.onrender.com" rel="noopener">
-              Acceder gratis ahora →
+            <a class="btn btn-primary" href="https://app.fiscaltracker.es/?demo=1" rel="noopener">
+              👀 Probar Demo en 1 clic →
             </a>
-            <a class="btn btn-secondary" href="#funcionalidades">
-              Ver funcionalidades
+            <a class="btn btn-secondary" href="https://app.fiscaltracker.es" rel="noopener">
+              Entrar / Crear cuenta
             </a>
           </div>
           <div class="hero-meta">
@@ -527,8 +532,8 @@
 
           <article class="card">
             <div class="card-badge">🚦</div>
-            <h3>Semáforo IRPF por CCAA</h3>
-            <p>Aplica la escala estatal y autonómica de las 18 regiones españolas para estimar si tu Declaración de la Renta saldrá a devolver o a pagar.</p>
+            <h3>Semáforo IRPF, CCAA y Ley Beckham</h3>
+            <p>Aplica las 18 escalas autonómicas LIRPF con mínimo familiar por descendientes, o el régimen especial de impatriados (Ley Beckham 24% hasta 600.000 €).</p>
           </article>
 
           <article class="card">
@@ -572,7 +577,7 @@
             <p style="color: var(--muted); font-size: 0.98rem; margin-bottom: 1.4rem;">
               Cada decisión técnica está orientada al cumplimiento estricto del Reglamento General de Protección de Datos (RGPD) y a evitar errores humanos o fugas de información.
             </p>
-            <a class="btn btn-primary" href="https://fiscal-payroll-tracker.onrender.com" rel="noopener">
+            <a class="btn btn-primary" href="https://app.fiscaltracker.es" rel="noopener">
               Crear mi espacio aislado →
             </a>
           </div>
@@ -620,7 +625,7 @@
         <div class="cta-box">
           <h2>Empieza a controlar tu IRPF en menos de un minuto</h2>
           <p>Sube tus nóminas del año o prueba el generador de demostración integrado para ver el semáforo de retención y el simulador en acción.</p>
-          <a class="btn btn-primary" href="https://fiscal-payroll-tracker.onrender.com" rel="noopener">
+          <a class="btn btn-primary" href="https://app.fiscaltracker.es" rel="noopener">
             Entrar en FiscalTracker →
           </a>
         </div>
@@ -632,7 +637,9 @@
     <div class="container footer-inner">
       <div>© 2026 FiscalTracker · Plataforma SaaS de seguimiento fiscal para nóminas en España.</div>
       <div class="footer-links">
-        <a href="https://fiscal-payroll-tracker.onrender.com" rel="noopener">Aplicación Web</a>
+        <a href="https://app.fiscaltracker.es" rel="noopener">Aplicación Web</a>
+        <a href="./privacidad.html">Privacidad (RGPD)</a>
+        <a href="./en/" lang="en">English</a>
         <a href="https://github.com/DaniLinares99/fiscal-payroll-tracker" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>

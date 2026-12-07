@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
@@ -34,6 +34,7 @@ from src.database import (  # noqa: E402
     UserRepository,
 )
 from src.engine import compute_fiscal_summary, simulate_what_if_scenario  # noqa: E402
+from src.i18n import Lang, t  # noqa: E402
 from src.mailer import EmailDeliveryError, EmailService  # noqa: E402
 from src.models import (  # noqa: E402
     FiscalSummary,
@@ -649,7 +650,85 @@ def _render_password_reset_screen(user_repo: UserRepository, reset_token: str) -
                     st.error(str(exc))
 
 
-def _render_brand_showcase() -> None:
+def _get_lang() -> Lang:
+    """Resolve active UI language ('es' or 'en') from session state or ?lang= query param."""
+    if "lang" not in st.session_state:
+        qp = str(st.query_params.get("lang", "es")).lower().strip()
+        st.session_state["lang"] = "en" if qp == "en" else "es"
+    return "en" if st.session_state.get("lang") == "en" else "es"
+
+
+def _render_lang_selector(key_suffix: str) -> Lang:
+    """Render a compact ES / EN language toggle."""
+    current = _get_lang()
+    choice = st.radio(
+        "Idioma / Language",
+        options=["🇪🇸 ES", "🇬🇧 EN"],
+        index=1 if current == "en" else 0,
+        horizontal=True,
+        label_visibility="collapsed",
+        key=f"lang_toggle_{key_suffix}",
+    )
+    new_lang: Lang = "en" if "EN" in choice else "es"
+    if new_lang != current:
+        st.session_state["lang"] = new_lang
+        st.rerun()
+    return new_lang
+
+
+def _init_guest_demo_session() -> None:
+    """Populate a zero-DB in-memory demo session (6 months, 2 employers) for LinkedIn visitors."""
+    guest_uid = UUID("00000000-0000-4000-8000-00000000de00")
+    now = datetime.now(UTC)
+    year = now.year
+    guest_profile = UserProfileRead(
+        user_id=guest_uid,
+        email="demo@fiscaltracker.es",
+        full_name="Alex Martín (Demo)",
+        nif="12345678Z",
+        role="user",
+        is_email_verified=True,
+        email_verified_at=now,
+        annual_payments=12,
+        autonomous_region="Madrid",
+        is_beckham_regime=False,
+        dependents_count=0,
+        created_at=now,
+    )
+    sample_rows = [
+        (1, "Iberia Cloud Systems S.L.", "3800.00", "245.10", "21.00", "798.00", "2756.90"),
+        (2, "Iberia Cloud Systems S.L.", "3800.00", "245.10", "21.00", "798.00", "2756.90"),
+        (3, "Iberia Cloud Systems S.L.", "3800.00", "245.10", "21.00", "798.00", "2756.90"),
+        (4, "Iberia Cloud Systems S.L.", "4200.00", "270.90", "21.50", "903.00", "3026.10"),
+        (5, "EuroFinTech Madrid S.A.", "4600.00", "296.70", "16.00", "736.00", "3567.30"),
+        (6, "EuroFinTech Madrid S.A.", "4600.00", "296.70", "16.00", "736.00", "3567.30"),
+    ]
+    guest_payrolls = [
+        PayrollRead(
+            id=uuid4(),
+            user_id=guest_uid,
+            company_name=comp,
+            employee_nif=guest_profile.nif,
+            year=year,
+            month=m,
+            is_extra_pay=False,
+            gross_salary=Decimal(g),
+            ss_contribution=Decimal(ss),
+            irpf_rate=Decimal(rate),
+            irpf_amount=Decimal(irpf),
+            net_salary=Decimal(net),
+            source_filename=f"demo_{m:02d}_{year}.pdf",
+            document_sha256="0" * 64,
+            created_at=now,
+        )
+        for m, comp, g, ss, rate, irpf, net in sample_rows
+    ]
+    st.session_state["guest_demo"] = True
+    st.session_state["guest_profile"] = guest_profile
+    st.session_state["guest_payrolls"] = guest_payrolls
+
+
+def _render_brand_showcase(lang: Lang) -> None:
     """Render the FinTech brand hero column with bespoke glassmorphism artwork."""
     hero_uri = _load_login_hero_data_uri()
     logo_svg = (
@@ -671,48 +750,39 @@ def _render_brand_showcase() -> None:
         f"""
         <div class="brand-eyebrow">
             <span class="brand-dot"></span>
-            RGPD · MULTI-TENANT RLS · LIRPF ESPAÑA
+            {t("eyebrow", lang)}
         </div>
         <div class="brand-header-row">
             <div class="brand-logo-mark">{logo_svg}</div>
             <h1 class="brand-title">Fiscal Payroll Tracker</h1>
         </div>
-        <p class="brand-subtitle">
-            Control inteligente de nóminas españolas, proyección real de Renta por Comunidad
-            Autónoma y aislamiento bancario por titular.
-        </p>
+        <p class="brand-subtitle">{t("brand_subtitle", lang)}</p>
         <div class="hero-visual-frame">
             {hero_img_html}
             <div class="hero-strip">
                 <span class="hero-strip-item">
-                    <span class="hero-strip-accent">●</span> PostgreSQL RLS Activo
+                    <span class="hero-strip-accent">●</span> {t("strip_rls", lang)}
                 </span>
                 <span class="hero-strip-item">
-                    <span class="hero-strip-accent">●</span> 18 Escalas CCAA LIRPF
+                    <span class="hero-strip-accent">●</span> {t("strip_ccaa", lang)}
                 </span>
                 <span class="hero-strip-item">
-                    <span class="hero-strip-accent">●</span> Bloqueo NIF/NIE Ajeno
+                    <span class="hero-strip-accent">●</span> {t("strip_nif", lang)}
                 </span>
             </div>
         </div>
         <div class="feature-grid">
             <div class="feature-card">
-                <div class="feature-card-title">🔒 Aislamiento Total</div>
-                <div class="feature-card-desc">
-                    Cada nómina queda ligada a tu UUID inmutable con Row Level Security.
-                </div>
+                <div class="feature-card-title">{t("feat1_title", lang)}</div>
+                <div class="feature-card-desc">{t("feat1_desc", lang)}</div>
             </div>
             <div class="feature-card">
-                <div class="feature-card-title">🛡️ Antierror NIF/NIE</div>
-                <div class="feature-card-desc">
-                    Validación módulo 23 que rechaza PDFs de terceros antes de guardar.
-                </div>
+                <div class="feature-card-title">{t("feat2_title", lang)}</div>
+                <div class="feature-card-desc">{t("feat2_desc", lang)}</div>
             </div>
             <div class="feature-card">
-                <div class="feature-card-title">📊 Semáforo IRPF</div>
-                <div class="feature-card-desc">
-                    Ajuste Modelo 145, alerta Art. 96 multi-pagador e informe PDF anual.
-                </div>
+                <div class="feature-card-title">{t("feat3_title", lang)}</div>
+                <div class="feature-card-desc">{t("feat3_desc", lang)}</div>
             </div>
         </div>
         """,
@@ -720,15 +790,21 @@ def _render_brand_showcase() -> None:
     )
 
 
-def _render_auth_screen(user_repo: UserRepository) -> None:
+def _render_auth_screen(user_repo: UserRepository, lang: Lang) -> None:
     _handle_email_verification_link(user_repo)
+    settings = get_settings()
+
+    if str(st.query_params.get("demo", "")).strip() == "1" and settings.enable_demo_tools:
+        st.query_params.clear()
+        _init_guest_demo_session()
+        st.rerun()
 
     raw_reset = st.query_params.get("reset_token")
     if raw_reset:
         reset_token = raw_reset if isinstance(raw_reset, str) else str(raw_reset)
         col_brand, col_reset = st.columns([1.15, 0.95], gap="large")
         with col_brand:
-            _render_brand_showcase()
+            _render_brand_showcase(lang)
         with col_reset:
             _render_password_reset_screen(user_repo, reset_token)
             if st.button("← Volver a Iniciar Sesión", use_container_width=True):
@@ -736,34 +812,48 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                 st.rerun()
         return
 
+    top_spacer, top_lang = st.columns([5, 1])
+    with top_spacer:
+        pass
+    with top_lang:
+        lang = _render_lang_selector("auth")
+
     col_brand, col_auth = st.columns([1.18, 0.95], gap="large")
 
     with col_brand:
-        _render_brand_showcase()
+        _render_brand_showcase(lang)
 
     with col_auth:
         st.markdown(
-            """
+            f"""
             <div class="auth-panel-header">
-                <div class="auth-panel-title">Acceso a tu espacio fiscal</div>
-                <p class="auth-panel-sub">
-                    Inicia sesión con tu cuenta verificada o crea un entorno aislado en segundos.
-                </p>
+                <div class="auth-panel-title">{t("auth_title", lang)}</div>
+                <p class="auth-panel-sub">{t("auth_sub", lang)}</p>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
+        if settings.enable_demo_tools and st.button(
+            t("demo_cta", lang),
+            use_container_width=True,
+            key="launch_guest_demo_btn",
+        ):
+            _init_guest_demo_session()
+            st.rerun()
+
         tab_login, tab_register, tab_reset = st.tabs(
-            ["Iniciar Sesión", "Crear Cuenta", "Recuperar Clave"]
+            [t("tab_login", lang), t("tab_register", lang), t("tab_reset", lang)]
         )
 
         with tab_login:
             with st.form("login_form"):
-                email = st.text_input("Correo electrónico", placeholder="tu.nombre@empresa.es")
-                password = st.text_input("Contraseña", type="password", placeholder="••••••••")
+                email = st.text_input(t("email_label", lang), placeholder="tu.nombre@empresa.es")
+                password = st.text_input(
+                    t("password_label", lang), type="password", placeholder="••••••••"
+                )
                 submitted = st.form_submit_button(
-                    "Entrar en mi espacio seguro", type="primary", use_container_width=True
+                    t("login_btn", lang), type="primary", use_container_width=True
                 )
                 if submitted:
                     try:
@@ -795,24 +885,31 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                     st.error(str(exc))
 
         with tab_register, st.form("register_form"):
-            full_name = st.text_input("Nombre y apellidos", placeholder="Ana García López")
-            reg_email = st.text_input("Correo electrónico", placeholder="ana@empresa.es")
+            full_name = st.text_input(t("full_name_label", lang), placeholder="Ana García López")
+            reg_email = st.text_input(t("email_label", lang), placeholder="ana@empresa.es")
             reg_nif = st.text_input(
-                "NIF / NIE (validado con módulo 23)",
-                placeholder="12345678Z o X1234567L",
+                t("nif_label", lang),
+                placeholder="12345678Z / X1234567L",
                 help="Se usará para verificar que solo subes tus propias nóminas.",
             )
             reg_password = st.text_input(
-                "Contraseña (mínimo 8 caracteres)", type="password", placeholder="••••••••"
+                f"{t('password_label', lang)} (min. 8)", type="password", placeholder="••••••••"
             )
             c1, c2 = st.columns(2)
             with c1:
-                annual_payments = st.selectbox("Pagas anuales", options=[12, 14], index=0)
+                annual_payments = st.selectbox(t("payments_label", lang), options=[12, 14], index=0)
             with c2:
-                region = st.selectbox("Comunidad Autónoma", options=AUTONOMOUS_REGIONS, index=0)
+                region = st.selectbox(t("region_label", lang), options=AUTONOMOUS_REGIONS, index=0)
+            c3, c4 = st.columns([1.6, 1])
+            with c3:
+                reg_beckham = st.checkbox(t("beckham_label", lang), value=False)
+            with c4:
+                reg_dependents = st.number_input(
+                    t("dependents_label", lang), min_value=0, max_value=10, value=0, step=1
+                )
 
             reg_submit = st.form_submit_button(
-                "Crear cuenta segura", type="primary", use_container_width=True
+                t("register_btn", lang), type="primary", use_container_width=True
             )
             if reg_submit:
                 try:
@@ -824,6 +921,8 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                         nif=reg_nif,
                         annual_payments=payments_literal,
                         autonomous_region=region,
+                        is_beckham_regime=reg_beckham,
+                        dependents_count=int(reg_dependents),
                     )
                     result = user_repo.register_user(payload)
                     if result.requires_verification and result.verification_token is not None:
@@ -844,9 +943,9 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                     st.error(f"Datos inválidos: {first_err}")
 
         with tab_reset, st.form("request_reset_form"):
-            reset_email = st.text_input("Correo de tu cuenta", placeholder="tu.nombre@empresa.es")
+            reset_email = st.text_input(t("email_label", lang), placeholder="tu.nombre@empresa.es")
             if st.form_submit_button(
-                "Enviar enlace de recuperación", type="primary", use_container_width=True
+                t("reset_btn", lang), type="primary", use_container_width=True
             ):
                 req = user_repo.create_password_reset_request(reset_email)
                 # Always show anti-enumeration confirmation
@@ -871,37 +970,26 @@ def _render_auth_screen(user_repo: UserRepository) -> None:
                         st.error(str(exc))
 
         st.markdown(
-            """
+            f"""
             <div class="auth-highlights-grid">
                 <div class="auth-highlight-card">
-                    <div class="auth-highlight-title">🔐 PostgreSQL RLS Real</div>
-                    <div class="auth-highlight-desc">
-                        Aislamiento criptográfico por titular a nivel de fila en base de datos.
-                    </div>
+                    <div class="auth-highlight-title">{t("hl1_title", lang)}</div>
+                    <div class="auth-highlight-desc">{t("hl1_desc", lang)}</div>
                 </div>
                 <div class="auth-highlight-card">
-                    <div class="auth-highlight-title">🇪🇸 Motor LIRPF 18 CCAA</div>
-                    <div class="auth-highlight-desc">
-                        Proyección anual de Renta, alerta Art. 96 y ajuste Modelo 145.
-                    </div>
+                    <div class="auth-highlight-title">{t("hl2_title", lang)}</div>
+                    <div class="auth-highlight-desc">{t("hl2_desc", lang)}</div>
                 </div>
                 <div class="auth-highlight-card">
-                    <div class="auth-highlight-title">🛡️ Protección Fuerza Bruta</div>
-                    <div class="auth-highlight-desc">
-                        Sesiones JWT firmadas, enlaces de un solo uso y rate limiting activo.
-                    </div>
+                    <div class="auth-highlight-title">{t("hl3_title", lang)}</div>
+                    <div class="auth-highlight-desc">{t("hl3_desc", lang)}</div>
                 </div>
                 <div class="auth-highlight-card">
-                    <div class="auth-highlight-title">⚖️ RGPD por Diseño</div>
-                    <div class="auth-highlight-desc">
-                        Exportación portable (Art. 20) y borrado irreversible (Art. 17).
-                    </div>
+                    <div class="auth-highlight-title">{t("hl4_title", lang)}</div>
+                    <div class="auth-highlight-desc">{t("hl4_desc", lang)}</div>
                 </div>
             </div>
-            <div class="auth-trust-footer">
-                🔐 Cifrado en tránsito TLS · Sin almacenamiento de PDFs originales ·
-                Validación estricta de NIF/NIE español
-            </div>
+            <div class="auth-trust-footer">{t("trust_footer", lang)}</div>
             """,
             unsafe_allow_html=True,
         )
@@ -949,22 +1037,26 @@ def _render_dashboard(
     user: UserProfileRead,
     payrolls: list[PayrollRead],
     selected_year: int,
+    lang: Lang = "es",
     all_payrolls: list[PayrollRead] | None = None,
 ) -> None:
     head_left, head_right = st.columns([3, 1])
-    head_left.header(f"📊 Dashboard Fiscal — Ejercicio {selected_year}")
+    regime_tag = " · Ley Beckham 24%" if user.is_beckham_regime else ""
+    head_left.header(f"{t('dash_header', lang)} {selected_year}{regime_tag}")
 
     summary = compute_fiscal_summary(
         payrolls,
         year=selected_year,
         annual_payments=user.annual_payments,
         autonomous_region=user.autonomous_region,
+        is_beckham_regime=user.is_beckham_regime,
+        dependents_count=user.dependents_count,
     )
 
     if payrolls:
         report_pdf = generate_annual_fiscal_report_pdf(user, summary, payrolls)
         head_right.download_button(
-            "📑 Informe Fiscal PDF",
+            t("pdf_report_btn", lang),
             data=report_pdf,
             file_name=f"resumen_fiscal_{selected_year}_{mask_nif(user.nif)}.pdf",
             mime="application/pdf",
@@ -973,18 +1065,18 @@ def _render_dashboard(
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric(
-        "Bruto Acumulado (YTD)",
+        t("kpi_gross", lang),
         _format_eur(summary.total_gross),
         f"{summary.payrolls_count} nóminas · {summary.distinct_payers} pagador(es)",
     )
-    k2.metric("Neto Percibido (YTD)", _format_eur(summary.total_net))
+    k2.metric(t("kpi_net", lang), _format_eur(summary.total_net))
     k3.metric(
-        "IRPF Retenido (YTD)",
+        t("kpi_irpf", lang),
         _format_eur(summary.total_irpf),
         f"Tipo medio: {summary.effective_irpf_rate:.2f}%",
     )
     k4.metric(
-        "Cotizaciones SS (YTD)",
+        t("kpi_ss", lang),
         _format_eur(summary.total_ss),
         f"Rend. neto previo: {_format_eur(summary.net_work_income_pre_reductions)}",
     )
@@ -1002,11 +1094,11 @@ def _render_dashboard(
         gap_sign = "+" if rate_gap >= Decimal("0.00") else ""
 
         a1, a2, a3, a4 = st.columns(4)
-        a1.metric("Bruto Medio / Mes", _format_eur(avg_gross))
-        a2.metric("Neto Medio / Mes", _format_eur(avg_net))
-        a3.metric("Carga Total (IRPF + SS)", f"{total_burden_pct:.2f}%")
+        a1.metric(t("kpi_avg_gross", lang), _format_eur(avg_gross))
+        a2.metric(t("kpi_avg_net", lang), _format_eur(avg_net))
+        a3.metric(t("kpi_burden", lang), f"{total_burden_pct:.2f}%")
         a4.metric(
-            "IRPF Actual vs. Objetivo",
+            t("kpi_gap", lang),
             f"{summary.effective_irpf_rate:.2f}%",
             f"{gap_sign}{rate_gap:.2f} pp vs. {summary.projected_effective_rate_needed:.2f}%",
         )
@@ -1571,6 +1663,10 @@ def _render_history_and_profile(
     all_payrolls: list[PayrollRead],
 ) -> None:
     st.header("🗂️ Historial de Nóminas y Perfil Fiscal")
+    is_guest = bool(st.session_state.get("guest_demo"))
+    guest_msg = (
+        "🧪 Modo demo: esta acción está desactivada (no se escribe nada en la base de datos)."
+    )
 
     tab_hist, tab_prof = st.tabs(["📑 Mis Nóminas", "👤 Perfil y Seguridad"])
 
@@ -1683,27 +1779,34 @@ def _render_history_and_profile(
                     if st.form_submit_button(
                         "💾 Guardar cambios de la nómina", type="primary", use_container_width=True
                     ):
-                        try:
-                            upd_payload = PayrollUpdate(
-                                company_name=e_company,
-                                year=int(e_year),
-                                month=int(e_month),
-                                is_extra_pay=e_extra,
-                                gross_salary=Decimal(f"{e_gross:.2f}"),
-                                ss_contribution=Decimal(f"{e_ss:.2f}"),
-                                irpf_rate=Decimal(f"{e_irpf_rate:.2f}"),
-                                irpf_amount=Decimal(f"{e_irpf_amt:.2f}"),
-                                net_salary=Decimal(f"{e_net:.2f}"),
-                            )
-                            payroll_repo.update_for_user(
-                                user_id=user.user_id,
-                                payroll_id=target_rec.id,
-                                payload=upd_payload,
-                            )
-                            st.success("Nómina actualizada correctamente.")
-                            st.rerun()
-                        except (DuplicateRecordError, TenantAccessError, ValidationError) as exc:
-                            st.error(str(exc))
+                        if is_guest:
+                            st.info(guest_msg)
+                        else:
+                            try:
+                                upd_payload = PayrollUpdate(
+                                    company_name=e_company,
+                                    year=int(e_year),
+                                    month=int(e_month),
+                                    is_extra_pay=e_extra,
+                                    gross_salary=Decimal(f"{e_gross:.2f}"),
+                                    ss_contribution=Decimal(f"{e_ss:.2f}"),
+                                    irpf_rate=Decimal(f"{e_irpf_rate:.2f}"),
+                                    irpf_amount=Decimal(f"{e_irpf_amt:.2f}"),
+                                    net_salary=Decimal(f"{e_net:.2f}"),
+                                )
+                                payroll_repo.update_for_user(
+                                    user_id=user.user_id,
+                                    payroll_id=target_rec.id,
+                                    payload=upd_payload,
+                                )
+                                st.success("Nómina actualizada correctamente.")
+                                st.rerun()
+                            except (
+                                DuplicateRecordError,
+                                TenantAccessError,
+                                ValidationError,
+                            ) as exc:
+                                st.error(str(exc))
 
             st.subheader("Eliminar una nómina")
             selected_label = st.selectbox(
@@ -1712,13 +1815,16 @@ def _render_history_and_profile(
                 key="delete_payroll_select",
             )
             if st.button("🗑️ Eliminar nómina seleccionada", type="secondary"):
-                target_id: UUID = options_by_label[selected_label].id
-                try:
-                    payroll_repo.delete_for_user(user_id=user.user_id, payroll_id=target_id)
-                    st.success("Nómina eliminada correctamente.")
-                    st.rerun()
-                except TenantAccessError as exc:
-                    st.error(str(exc))
+                if is_guest:
+                    st.info(guest_msg)
+                else:
+                    target_id: UUID = options_by_label[selected_label].id
+                    try:
+                        payroll_repo.delete_for_user(user_id=user.user_id, payroll_id=target_id)
+                        st.success("Nómina eliminada correctamente.")
+                        st.rerun()
+                    except TenantAccessError as exc:
+                        st.error(str(exc))
 
     with tab_prof:
         st.text_input("Tenant User ID (Inmutable)", value=str(user.user_id), disabled=True)
@@ -1739,19 +1845,46 @@ def _render_history_and_profile(
             new_region = c2.selectbox(
                 "Comunidad Autónoma", options=AUTONOMOUS_REGIONS, index=region_idx
             )
+            c3, c4 = st.columns([1.6, 1])
+            new_beckham = c3.checkbox(
+                "Régimen Ley Beckham (Art. 93 LIRPF · 24% fijo hasta 600.000 €)",
+                value=user.is_beckham_regime,
+            )
+            new_dependents = c4.number_input(
+                "Descendientes a cargo (mínimo familiar)",
+                min_value=0,
+                max_value=10,
+                value=user.dependents_count,
+                step=1,
+            )
             if st.form_submit_button("Guardar cambios del perfil", type="primary"):
-                try:
-                    user_repo.update_profile(
-                        user.user_id,
-                        full_name=new_name,
-                        nif=new_nif,
-                        annual_payments=int(new_payments),
-                        autonomous_region=new_region,
+                if st.session_state.get("guest_demo"):
+                    st.session_state["guest_profile"] = user.model_copy(
+                        update={
+                            "full_name": new_name.strip() or user.full_name,
+                            "annual_payments": int(new_payments),
+                            "autonomous_region": new_region,
+                            "is_beckham_regime": new_beckham,
+                            "dependents_count": int(new_dependents),
+                        }
                     )
-                    st.success("Perfil actualizado correctamente.")
+                    st.success("Perfil de demostración actualizado en memoria.")
                     st.rerun()
-                except (NIFValidationError, DuplicateRecordError, SecurityError) as exc:
-                    st.error(str(exc))
+                else:
+                    try:
+                        user_repo.update_profile(
+                            user.user_id,
+                            full_name=new_name,
+                            nif=new_nif,
+                            annual_payments=int(new_payments),
+                            autonomous_region=new_region,
+                            is_beckham_regime=new_beckham,
+                            dependents_count=int(new_dependents),
+                        )
+                        st.success("Perfil actualizado correctamente.")
+                        st.rerun()
+                    except (NIFValidationError, DuplicateRecordError, SecurityError) as exc:
+                        st.error(str(exc))
 
         st.divider()
         st.subheader("📦 Portabilidad de Datos (Art. 20 RGPD)")
@@ -1783,7 +1916,9 @@ def _render_history_and_profile(
                 "Escribe ELIMINAR para confirmar el borrado definitivo de tu cuenta"
             )
             if st.form_submit_button("🗑️ Eliminar mi cuenta permanentemente", type="secondary"):
-                if confirm_phrase.strip() != "ELIMINAR":
+                if is_guest:
+                    st.info(guest_msg)
+                elif confirm_phrase.strip() != "ELIMINAR":
                     st.warning("Debes escribir exactamente ELIMINAR para confirmar.")
                 else:
                     try:
@@ -1941,53 +2076,90 @@ def main() -> None:
     )
     payroll_repo = PayrollRepository(db_manager)
     admin_repo = AdminRepository(db_manager)
+    lang = _get_lang()
 
-    user = _get_authenticated_user(user_repo)
+    is_guest = bool(st.session_state.get("guest_demo"))
+    if is_guest:
+        user: UserProfileRead | None = cast(
+            UserProfileRead | None, st.session_state.get("guest_profile")
+        )
+    else:
+        user = _get_authenticated_user(user_repo)
+
     if user is None:
-        _render_auth_screen(user_repo)
+        _render_auth_screen(user_repo, lang)
         return
 
-    available_years = payroll_repo.list_available_years(user.user_id)
+    if is_guest:
+        guest_payrolls = cast(list[PayrollRead], st.session_state.get("guest_payrolls", []))
+        available_years = sorted({p.year for p in guest_payrolls}, reverse=True)
+    else:
+        available_years = payroll_repo.list_available_years(user.user_id)
+
     current_year = datetime.now().year
     if current_year not in available_years:
         available_years = [current_year, *available_years]
 
-    nav_options = ["📊 Dashboard Fiscal", "📄 Subir Nómina (PDF)", "🗂️ Historial y Perfil"]
-    if user.role == "admin":
-        nav_options.append("🛡️ Administración (RGPD)")
+    nav_dash = t("nav_dashboard", lang)
+    nav_upload = t("nav_upload", lang)
+    nav_hist = t("nav_history", lang)
+    nav_admin = t("nav_admin", lang)
+    nav_options = [nav_dash, nav_hist] if is_guest else [nav_dash, nav_upload, nav_hist]
+    if not is_guest and user.role == "admin":
+        nav_options.append(nav_admin)
 
     with st.sidebar:
         st.title("💼 Fiscal Tracker")
-        role_badge = " · ADMIN" if user.role == "admin" else ""
-        pill_text = f"🔒 Tenant RLS · NIF {mask_nif(user.nif)}{role_badge}"
+        lang = _render_lang_selector("sidebar")
+        if is_guest:
+            pill_text = "🧪 DEMO SANDBOX · EN MEMORIA"
+        else:
+            role_badge = " · ADMIN" if user.role == "admin" else ""
+            pill_text = f"🔒 Tenant RLS · NIF {mask_nif(user.nif)}{role_badge}"
         st.markdown(
             f'<div class="security-pill">{pill_text}</div>',
             unsafe_allow_html=True,
         )
         st.write(f"**{user.full_name}**")
-        st.caption(f"{user.email} · {user.annual_payments} pagas")
+        regime_short = " · Beckham 24%" if user.is_beckham_regime else ""
+        st.caption(f"{user.email} · {user.annual_payments} pagas{regime_short}")
 
-        selected_year = st.selectbox("Ejercicio fiscal", options=available_years, index=0)
+        selected_year = st.selectbox(t("fiscal_year", lang), options=available_years, index=0)
         page = st.radio(
             "Navegación",
             options=nav_options,
             label_visibility="collapsed",
         )
         st.divider()
-        if st.button("🚪 Cerrar sesión", use_container_width=True):
+        exit_label = t("exit_demo_btn", lang) if is_guest else t("logout_btn", lang)
+        if st.button(exit_label, use_container_width=True):
+            saved_lang = st.session_state.get("lang", "es")
             st.session_state.clear()
+            st.session_state["lang"] = saved_lang
             st.rerun()
 
-    if page == "📊 Dashboard Fiscal":
-        all_user_payrolls = payroll_repo.list_for_user(user.user_id)
+    if is_guest:
+        st.info(t("guest_banner", lang))
+
+    if page == nav_dash:
+        if is_guest:
+            all_user_payrolls = cast(list[PayrollRead], st.session_state.get("guest_payrolls", []))
+        else:
+            all_user_payrolls = payroll_repo.list_for_user(user.user_id)
         year_payrolls = [p for p in all_user_payrolls if p.year == selected_year]
-        _render_dashboard(user, year_payrolls, selected_year, all_payrolls=all_user_payrolls)
-    elif page == "📄 Subir Nómina (PDF)":
+        _render_dashboard(
+            user, year_payrolls, selected_year, lang=lang, all_payrolls=all_user_payrolls
+        )
+    elif page == nav_upload and not is_guest:
         _render_upload_view(user, payroll_repo)
-    elif page == "🛡️ Administración (RGPD)":
+    elif page == nav_admin and not is_guest:
         _render_admin_panel(user, admin_repo)
     else:
-        all_payrolls = payroll_repo.list_for_user(user.user_id)
+        all_payrolls = (
+            cast(list[PayrollRead], st.session_state.get("guest_payrolls", []))
+            if is_guest
+            else payroll_repo.list_for_user(user.user_id)
+        )
         _render_history_and_profile(user, user_repo, payroll_repo, all_payrolls)
 
 
