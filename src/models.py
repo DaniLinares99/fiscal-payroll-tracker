@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Literal
@@ -12,12 +12,15 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     SmallInteger,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
 )
@@ -51,11 +54,18 @@ class UserProfile(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
     nif: Mapped[str] = mapped_column(String(16), nullable=False, unique=True, index=True)
+    nif_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    nif_blind_index: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True, default=None
+    )
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="user")
     is_email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     email_verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    totp_secret_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    totp_recovery_hashes: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     annual_payments: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=12)
     autonomous_region: Mapped[str] = mapped_column(
         String(64), nullable=False, default="Estatal (Referencia)"
@@ -135,6 +145,7 @@ class Payroll(Base):
         index=True,
     )
     company_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    company_cif: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     employee_nif: Mapped[str] = mapped_column(String(16), nullable=False)
     year: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     month: Mapped[int] = mapped_column(SmallInteger, nullable=False)
@@ -144,6 +155,10 @@ class Payroll(Base):
     irpf_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
     irpf_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     net_salary: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    flexible_exempt_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal("0.00")
+    )
+    variable_concepts_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     source_filename: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     document_sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(
@@ -154,6 +169,188 @@ class Payroll(Base):
     )
 
     user: Mapped[UserProfile] = relationship(back_populates="payrolls")
+
+
+class ActiveSession(Base):
+    """Revocable JWT session registry (supports logout-all-devices)."""
+
+    __tablename__ = "active_sessions"
+
+    jti: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_agent_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+
+
+class WebAuthnCredential(Base):
+    """Registered FIDO2 / Passkey credential (FaceID, TouchID, Windows Hello)."""
+
+    __tablename__ = "webauthn_credentials"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    credential_id: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    public_key: Mapped[str] = mapped_column(Text, nullable=False)
+    sign_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    transports: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    device_name: Mapped[str] = mapped_column(String(100), nullable=False, default="Passkey")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+
+
+class OnCallRateConfig(Base):
+    """Per-user Spanish on-call & overtime tariff configuration."""
+
+    __tablename__ = "oncall_rate_configs"
+
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    base_annual_salary: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal("36000.00")
+    )
+    annual_convention_hours: Mapped[Decimal] = mapped_column(
+        Numeric(7, 2), nullable=False, default=Decimal("1760.00")
+    )
+    overtime_weekday_multiplier: Mapped[Decimal] = mapped_column(
+        Numeric(4, 2), nullable=False, default=Decimal("1.75")
+    )
+    overtime_holiday_multiplier: Mapped[Decimal] = mapped_column(
+        Numeric(4, 2), nullable=False, default=Decimal("2.00")
+    )
+    standby_weekday_rate: Mapped[Decimal] = mapped_column(
+        Numeric(8, 2), nullable=False, default=Decimal("30.00")
+    )
+    standby_saturday_rate: Mapped[Decimal] = mapped_column(
+        Numeric(8, 2), nullable=False, default=Decimal("45.00")
+    )
+    standby_sunday_holiday_rate: Mapped[Decimal] = mapped_column(
+        Numeric(8, 2), nullable=False, default=Decimal("60.00")
+    )
+    standby_special_holiday_rate: Mapped[Decimal] = mapped_column(
+        Numeric(8, 2), nullable=False, default=Decimal("90.00")
+    )
+    payroll_lag_months: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+class OnCallShift(Base):
+    """Registered standby or scheduled overtime shift (manual or .ics import)."""
+
+    __tablename__ = "oncall_shifts"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    shift_type: Mapped[str] = mapped_column(String(32), nullable=False, default="standby")
+    source: Mapped[str] = mapped_column(String(24), nullable=False, default="manual")
+    external_uid: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class OnCallCallout(Base):
+    """Active incident intervention (call-out) occurring during an on-call shift."""
+
+    __tablename__ = "oncall_callouts"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    shift_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("oncall_shifts.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    is_billable_overtime: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    resolution_notes: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class PensionContribution(Base):
+    """Pension plan contribution per fiscal year (Arts. 51-52 LIRPF)."""
+
+    __tablename__ = "pension_contributions"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    fiscal_year: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    contribution_date: Mapped[date] = mapped_column(Date, nullable=False)
+    plan_type: Mapped[str] = mapped_column(String(32), nullable=False, default="individual")
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    provider_name: Mapped[str] = mapped_column(String(150), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class UserSubscription(Base):
+    """Subscription state for future Freemium monetization (inactive when BILLING_ENABLED=false)."""
+
+    __tablename__ = "user_subscriptions"
+
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    plan_tier: Mapped[str] = mapped_column(String(16), nullable=False, default="free")
+    provider: Mapped[str] = mapped_column(String(24), nullable=False, default="lemonsqueezy")
+    external_customer_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    external_subscription_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="active")
+    current_period_end: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
 
 
 # ==============================================================================
@@ -200,6 +397,7 @@ class UserProfileRead(BaseModel):
     autonomous_region: str
     is_beckham_regime: bool = False
     dependents_count: int = 0
+    totp_enabled: bool = False
     created_at: datetime
 
 
@@ -250,6 +448,7 @@ class ParsedPayroll(BaseModel):
     """Structured output returned by the Spanish PDF payroll parser."""
 
     company_name: str = Field(min_length=1, max_length=200)
+    company_cif: str = Field(default="", max_length=16)
     employee_nif: str | None = Field(default=None, max_length=16)
     year: int = Field(ge=2000, le=2100)
     month: int = Field(ge=1, le=12)
@@ -259,6 +458,8 @@ class ParsedPayroll(BaseModel):
     irpf_rate: Decimal = Field(ge=Decimal("0.00"), le=Decimal("60.00"))
     irpf_amount: Decimal = Field(ge=Decimal("0.00"))
     net_salary: Decimal = Field(ge=Decimal("0.00"))
+    flexible_exempt_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    variable_concepts_json: str = Field(default="[]")
     detected_format: str = Field(default="Estándar ES")
     source_filename: str = Field(default="")
     document_sha256: str = Field(default="")
@@ -269,6 +470,7 @@ class PayrollCreate(BaseModel):
     """Validated payload required to persist a payroll for a specific tenant."""
 
     company_name: str = Field(min_length=1, max_length=200)
+    company_cif: str = Field(default="", max_length=16)
     employee_nif: str = Field(min_length=9, max_length=16)
     year: int = Field(ge=2000, le=2100)
     month: int = Field(ge=1, le=12)
@@ -278,6 +480,8 @@ class PayrollCreate(BaseModel):
     irpf_rate: Decimal = Field(ge=Decimal("0.00"), le=Decimal("60.00"))
     irpf_amount: Decimal = Field(ge=Decimal("0.00"))
     net_salary: Decimal = Field(ge=Decimal("0.00"))
+    flexible_exempt_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    variable_concepts_json: str = Field(default="[]")
     source_filename: str = Field(default="", max_length=255)
     document_sha256: str = Field(default="", max_length=64)
 
@@ -291,6 +495,7 @@ class PayrollUpdate(BaseModel):
     """Validated payload for updating an existing payroll record owned by a tenant."""
 
     company_name: str = Field(min_length=1, max_length=200)
+    company_cif: str = Field(default="", max_length=16)
     year: int = Field(ge=2000, le=2100)
     month: int = Field(ge=1, le=12)
     is_extra_pay: bool = Field(default=False)
@@ -299,6 +504,7 @@ class PayrollUpdate(BaseModel):
     irpf_rate: Decimal = Field(ge=Decimal("0.00"), le=Decimal("60.00"))
     irpf_amount: Decimal = Field(ge=Decimal("0.00"))
     net_salary: Decimal = Field(ge=Decimal("0.00"))
+    flexible_exempt_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
 
 
 class PayrollRead(BaseModel):
@@ -309,6 +515,7 @@ class PayrollRead(BaseModel):
     id: UUID
     user_id: UUID
     company_name: str
+    company_cif: str = ""
     employee_nif: str
     year: int
     month: int
@@ -318,6 +525,8 @@ class PayrollRead(BaseModel):
     irpf_rate: Decimal
     irpf_amount: Decimal
     net_salary: Decimal
+    flexible_exempt_amount: Decimal = Decimal("0.00")
+    variable_concepts_json: str = "[]"
     source_filename: str
     document_sha256: str
     created_at: datetime

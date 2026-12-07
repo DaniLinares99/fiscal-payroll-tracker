@@ -1,0 +1,18 @@
+{
+  "name": "FiscalTracker — Nóminas e IRPF",
+  "short_name": "FiscalTracker",
+  "description": "Control inteligente de nóminas españolas, IRPF, Ley Beckham, guardias y plan de pensiones.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B1120",
+  "theme_color": "#0B1120",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

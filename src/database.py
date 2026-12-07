@@ -14,7 +14,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.config import Settings, get_settings
+from src.crypto import (
+    FieldEncryptor,
+    build_totp_provisioning_uri,
+    build_totp_qr_svg,
+    consume_recovery_code,
+    generate_recovery_codes,
+    generate_totp_secret,
+    verify_totp_code,
+)
 from src.models import (
+    ActiveSession,
     AdminPlatformMetrics,
     AdminUserSummary,
     AuditLog,
@@ -206,6 +216,7 @@ class UserRepository:
         self._rate_limiter: RateLimiterProtocol = rate_limiter or DatabaseLoginRateLimiter(
             db_manager
         )
+        self._crypto = FieldEncryptor(self._settings)
 
     def register_user(self, payload: UserRegisterSchema) -> RegistrationResult:
         """Register a new user with validated NIF/NIE and email verification workflow."""
@@ -221,6 +232,8 @@ class UserRepository:
             password_hash=pwd_hash,
             full_name=payload.full_name.strip(),
             nif=payload.nif,
+            nif_ciphertext=self._crypto.encrypt(payload.nif),
+            nif_blind_index=self._crypto.blind_index_nif(payload.nif),
             role=assigned_role,
             is_email_verified=not requires_verification,
             email_verified_at=None if requires_verification else datetime.now(UTC),
@@ -411,6 +424,147 @@ class UserRepository:
             )
             session.delete(user)
 
+    def issue_session(
+        self,
+        profile: UserProfileRead,
+        *,
+        user_agent_hash: str = "",
+    ) -> tuple[str, UUID]:
+        """Create a revocable ActiveSession row and return (jwt_token, jti)."""
+        jti = uuid4()
+        now = datetime.now(UTC)
+        expires_at = now + timedelta(minutes=self._settings.jwt_access_token_expire_minutes)
+        with self._db.session(tenant_user_id=profile.user_id) as session:
+            session.add(
+                ActiveSession(
+                    jti=jti,
+                    user_id=profile.user_id,
+                    user_agent_hash=user_agent_hash[:64],
+                    expires_at=expires_at,
+                )
+            )
+        token = create_access_token(
+            user_id=profile.user_id,
+            email=str(profile.email),
+            nif=profile.nif,
+            role=profile.role,
+            jti=jti,
+            settings=self._settings,
+        )
+        return token, jti
+
+    def is_session_active(self, user_id: UUID, jti: UUID) -> bool:
+        """Return True if the session JTI exists, is not revoked, and is unexpired."""
+        now = datetime.now(UTC)
+        with self._db.session(tenant_user_id=user_id) as session:
+            row = session.scalar(
+                select(ActiveSession).where(
+                    ActiveSession.jti == jti,
+                    ActiveSession.user_id == user_id,
+                )
+            )
+            if row is None or row.revoked_at is not None:
+                return False
+            exp = row.expires_at
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=UTC)
+            return exp > now
+
+    def revoke_session(self, user_id: UUID, jti: UUID) -> None:
+        """Revoke a single active session by JTI."""
+        with self._db.session(tenant_user_id=user_id) as session:
+            row = session.scalar(
+                select(ActiveSession).where(
+                    ActiveSession.jti == jti,
+                    ActiveSession.user_id == user_id,
+                )
+            )
+            if row is not None and row.revoked_at is None:
+                row.revoked_at = datetime.now(UTC)
+
+    def revoke_all_sessions(self, user_id: UUID) -> int:
+        """Revoke every active session belonging to user_id."""
+        now = datetime.now(UTC)
+        with self._db.session(tenant_user_id=user_id) as session:
+            rows = session.scalars(
+                select(ActiveSession).where(
+                    ActiveSession.user_id == user_id,
+                    ActiveSession.revoked_at.is_(None),
+                )
+            ).all()
+            for row in rows:
+                row.revoked_at = now
+            return len(rows)
+
+    def begin_totp_setup(self, user_id: UUID) -> tuple[str, str, str]:
+        """Generate and store an encrypted pending TOTP secret; return (secret, uri, qr_svg)."""
+        secret = generate_totp_secret()
+        with self._db.session(tenant_user_id=user_id) as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
+            if user is None:
+                raise TenantAccessError("Perfil de usuario no encontrado.")
+            user.totp_secret_ciphertext = self._crypto.encrypt(secret)
+            user.totp_enabled = False
+            uri = build_totp_provisioning_uri(secret, email=user.email)
+            qr_svg = build_totp_qr_svg(uri)
+            return secret, uri, qr_svg
+
+    def confirm_totp_setup(self, user_id: UUID, code: str) -> list[str]:
+        """Verify first TOTP code, enable 2FA, and return 8 single-use recovery codes."""
+        with self._db.session(tenant_user_id=user_id) as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
+            if user is None or not user.totp_secret_ciphertext:
+                raise SecurityError("Primero debes iniciar la configuración 2FA.")
+            secret = self._crypto.decrypt(user.totp_secret_ciphertext)
+            if not verify_totp_code(secret, code):
+                raise AuthenticationError("Código 2FA de 6 dígitos incorrecto.")
+            plain_codes, hashed_json = generate_recovery_codes()
+            user.totp_enabled = True
+            user.totp_recovery_hashes = hashed_json
+            session.add(
+                AuditLog(
+                    actor_user_id=user_id,
+                    action="TOTP_ENABLED",
+                    target_user_id=user_id,
+                    details="Two-factor authentication (TOTP) activated",
+                )
+            )
+            return plain_codes
+
+    def verify_totp_or_recovery(self, user_id: UUID, code: str) -> UserProfileRead:
+        """Validate a 6-digit TOTP code or a single-use backup recovery code."""
+        with self._db.session(tenant_user_id=user_id) as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
+            if user is None or not user.totp_enabled or not user.totp_secret_ciphertext:
+                raise AuthenticationError("2FA no está activo para esta cuenta.")
+            secret = self._crypto.decrypt(user.totp_secret_ciphertext)
+            if verify_totp_code(secret, code):
+                return UserProfileRead.model_validate(user)
+            matched, remaining_json = consume_recovery_code(code, user.totp_recovery_hashes)
+            if matched:
+                user.totp_recovery_hashes = remaining_json
+                session.flush()
+                return UserProfileRead.model_validate(user)
+            raise AuthenticationError("Código 2FA o código de recuperación inválido.")
+
+    def disable_totp(self, user_id: UUID, code: str) -> None:
+        """Disable 2FA after verifying a current TOTP or recovery code."""
+        self.verify_totp_or_recovery(user_id, code)
+        with self._db.session(tenant_user_id=user_id) as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
+            if user is not None:
+                user.totp_enabled = False
+                user.totp_secret_ciphertext = None
+                user.totp_recovery_hashes = "[]"
+                session.add(
+                    AuditLog(
+                        actor_user_id=user_id,
+                        action="TOTP_DISABLED",
+                        target_user_id=user_id,
+                        details="Two-factor authentication (TOTP) disabled",
+                    )
+                )
+
     def get_by_id(self, user_id: UUID) -> UserProfileRead | None:
         """Fetch an authenticated user's profile scoped by user_id."""
         with self._db.session(tenant_user_id=user_id) as session:
@@ -441,7 +595,10 @@ class UserRepository:
                     raise SecurityError("El nombre completo debe tener al menos 2 caracteres.")
                 user.full_name = cleaned_name
             if nif is not None:
-                user.nif = validate_spanish_nif(nif)
+                validated_nif = validate_spanish_nif(nif)
+                user.nif = validated_nif
+                user.nif_ciphertext = self._crypto.encrypt(validated_nif)
+                user.nif_blind_index = self._crypto.blind_index_nif(validated_nif)
             if annual_payments is not None:
                 if annual_payments not in (12, 14):
                     raise SecurityError("Las pagas anuales deben ser 12 o 14.")
@@ -486,6 +643,7 @@ class PayrollRepository:
         record = Payroll(
             user_id=user_id,
             company_name=payload.company_name.strip(),
+            company_cif=payload.company_cif.strip().upper(),
             employee_nif=verified_nif,
             year=payload.year,
             month=payload.month,
@@ -495,6 +653,8 @@ class PayrollRepository:
             irpf_rate=payload.irpf_rate,
             irpf_amount=payload.irpf_amount,
             net_salary=payload.net_salary,
+            flexible_exempt_amount=payload.flexible_exempt_amount,
+            variable_concepts_json=payload.variable_concepts_json,
             source_filename=payload.source_filename,
             document_sha256=payload.document_sha256,
         )
@@ -563,6 +723,7 @@ class PayrollRepository:
                         "Nómina no encontrada o sin permisos de acceso para este usuario."
                     )
                 row.company_name = payload.company_name.strip()
+                row.company_cif = payload.company_cif.strip().upper()
                 row.year = payload.year
                 row.month = payload.month
                 row.is_extra_pay = payload.is_extra_pay
@@ -571,6 +732,7 @@ class PayrollRepository:
                 row.irpf_rate = payload.irpf_rate
                 row.irpf_amount = payload.irpf_amount
                 row.net_salary = payload.net_salary
+                row.flexible_exempt_amount = payload.flexible_exempt_amount
                 session.flush()
                 return PayrollRead.model_validate(row)
         except IntegrityError as exc:

@@ -70,6 +70,26 @@ class Settings(BaseSettings):
         description="Show synthetic demo PDF generators to non-admin users (ideal for showcases).",
     )
 
+    # Bank-grade encryption at rest & WebAuthn / Passkeys
+    data_encryption_keys: str = Field(
+        default="",
+        description=(
+            "Comma-separated Fernet/AES-256 keys (newest first) for encrypting NIF & TOTP secrets."
+        ),
+    )
+    blind_index_pepper: str = Field(
+        default="",
+        description="HMAC-SHA256 pepper for deterministic blind-indexing of NIF/NIE.",
+    )
+    webauthn_rp_id: str = Field(default="app.fiscaltracker.es")
+    webauthn_rp_name: str = Field(default="FiscalTracker")
+    webauthn_origin: str = Field(default="https://app.fiscaltracker.es")
+    cookie_secure: bool = Field(default=True)
+
+    # Monetization & Feature Flags (inactive by default when billing_enabled=False)
+    billing_enabled: bool = Field(default=False)
+    lemonsqueezy_webhook_secret: str = Field(default="")
+
     @field_validator("database_url")
     @classmethod
     def normalize_postgres_scheme(cls, value: str) -> str:

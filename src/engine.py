@@ -184,14 +184,18 @@ def estimate_annual_irpf_liability(
     autonomous_region: str = "Estatal (Referencia)",
     is_beckham_regime: bool = False,
     dependents_count: int = 0,
+    flexible_exempt_total: Decimal = Decimal("0.00"),
+    pension_deduction: Decimal = Decimal("0.00"),
 ) -> Decimal:
     """Estimate total annual Spanish IRPF liability (General LIRPF or Art. 93 Beckham Law).
 
     General Pipeline (LIRPF):
-      1. Rendimiento neto previo = Bruto - Cotizaciones SS
-      2. Gastos deducibles generales (Art. 19.2.f) = 2.000,00 €
-      3. Reducción rendimientos del trabajo (Art. 20) si aplica
-      4. Cuota íntegra = Cuota Estatal + Cuota Autonómica (descontando Mínimo Personal + Familiar)
+      1. Bruto sujeto a IRPF = Bruto - Retribución Flexible Exenta (Art. 42)
+      2. Rendimiento neto previo = Bruto sujeto - Cotizaciones SS
+      3. Gastos deducibles generales (Art. 19.2.f) = 2.000,00 €
+      4. Reducción rendimientos del trabajo (Art. 20) si aplica
+      5. Base liquidable = max(0, rendimiento_neto - art20 - aportación plan de pensiones)
+      6. Cuota íntegra = Cuota Estatal + Cuota Autonómica (descontando Mínimo Personal + Familiar)
 
     Beckham Law (Art. 93 LIRPF):
       - Flat 24% on gross salary up to 600.000,00 € and 47% on any excess above 600.000,00 €.
@@ -204,10 +208,14 @@ def estimate_annual_irpf_liability(
         upper_slice = max(Decimal("0.00"), annual_gross - BECKHAM_THRESHOLD)
         return _quantize((lower_slice * BECKHAM_LOWER_RATE) + (upper_slice * BECKHAM_UPPER_RATE))
 
-    rendimiento_previo = max(Decimal("0.00"), annual_gross - annual_ss)
+    taxable_gross = max(Decimal("0.00"), annual_gross - flexible_exempt_total)
+    rendimiento_previo = max(Decimal("0.00"), taxable_gross - annual_ss)
     rendimiento_neto = max(Decimal("0.00"), rendimiento_previo - GENERAL_WORK_EXPENSES_DEDUCTION)
     art20_reduction = compute_art20_work_reduction(rendimiento_neto)
-    base_liquidable = max(Decimal("0.00"), rendimiento_neto - art20_reduction)
+    base_liquidable = max(
+        Decimal("0.00"),
+        rendimiento_neto - art20_reduction - max(Decimal("0.00"), pension_deduction),
+    )
 
     autonomic_brackets = AUTONOMIC_IRPF_BRACKETS.get(
         autonomous_region, AUTONOMIC_IRPF_BRACKETS["Estatal (Referencia)"]
@@ -291,6 +299,7 @@ def compute_fiscal_summary(
     autonomous_region: str = "Estatal (Referencia)",
     is_beckham_regime: bool = False,
     dependents_count: int = 0,
+    pension_deduction: Decimal = Decimal("0.00"),
 ) -> FiscalSummary:
     """Compute YTD fiscal totals, effective IRPF rate, and end-of-year Renta projection."""
     year_payrolls = [p for p in payrolls if p.year == year]
@@ -398,12 +407,23 @@ def compute_fiscal_summary(
             projected_annual_ss = _quantize(proj_reg_ss + extra_ss)
             projected_annual_irpf = _quantize(proj_reg_irpf + extra_irpf)
 
+    total_flexible_exempt = _quantize(
+        sum((p.flexible_exempt_amount for p in year_payrolls), Decimal("0.00"))
+    )
+    projected_flexible_exempt = (
+        _quantize((total_flexible_exempt / Decimal(distinct_months)) * Decimal("12"))
+        if distinct_months < 12 and distinct_months > 0
+        else total_flexible_exempt
+    )
+
     estimated_liability = estimate_annual_irpf_liability(
         annual_gross=projected_annual_gross,
         annual_ss=projected_annual_ss,
         autonomous_region=autonomous_region,
         is_beckham_regime=is_beckham_regime,
         dependents_count=dependents_count,
+        flexible_exempt_total=projected_flexible_exempt,
+        pension_deduction=pension_deduction,
     )
     projected_rate_needed = (
         _quantize((estimated_liability / projected_annual_gross) * _HUNDRED)
@@ -417,10 +437,11 @@ def compute_fiscal_summary(
         projected_annual_gross=projected_annual_gross,
     )
 
-    # Multi-payer analysis (Art. 96 LIRPF: 2+ employers in same fiscal year)
+    # Multi-payer analysis (Art. 96 LIRPF: 2+ employers in same year, grouped by CIF if present)
     gross_by_company: dict[str, Decimal] = {}
     for p in year_payrolls:
-        key = p.company_name.strip().upper()
+        cif_key = p.company_cif.strip().upper()
+        key = cif_key if cif_key else p.company_name.strip().upper()
         gross_by_company[key] = gross_by_company.get(key, Decimal("0.00")) + p.gross_salary
 
     distinct_payers = len(gross_by_company)
@@ -534,3 +555,49 @@ def simulate_what_if_scenario(
         retention_status=status,
         retention_label=label,
     )
+
+
+def compare_new_job_offer(
+    *,
+    current_annual_gross: Decimal,
+    offer_annual_gross: Decimal,
+    annual_payments: int = 12,
+    autonomous_region: str = "Madrid",
+    is_beckham_regime: bool = False,
+    dependents_count: int = 0,
+) -> dict[str, str]:
+    """Compare current compensation vs. a new job offer (net pay and effective IRPF)."""
+    ss_max_base = Decimal("58914.00")
+    ss_rate = Decimal("0.0645")
+    payments = Decimal(max(12, annual_payments))
+
+    def _calc(gross: Decimal) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal]:
+        ss = _quantize(min(gross, ss_max_base) * ss_rate)
+        irpf = estimate_annual_irpf_liability(
+            gross,
+            ss,
+            autonomous_region=autonomous_region,
+            is_beckham_regime=is_beckham_regime,
+            dependents_count=dependents_count,
+        )
+        net = _quantize(max(Decimal("0.00"), gross - ss - irpf))
+        monthly_net = _quantize(net / payments)
+        eff_rate = (
+            _quantize((irpf / gross) * _HUNDRED) if gross > Decimal("0.00") else Decimal("0.00")
+        )
+        return ss, irpf, net, monthly_net, eff_rate
+
+    _, cur_irpf, cur_net, cur_m_net, cur_eff = _calc(current_annual_gross)
+    _, new_irpf, new_net, new_m_net, new_eff = _calc(offer_annual_gross)
+    return {
+        "current_annual_net": f"{cur_net:.2f}",
+        "current_monthly_net": f"{cur_m_net:.2f}",
+        "current_irpf": f"{cur_irpf:.2f}",
+        "current_effective_rate": f"{cur_eff:.2f}",
+        "offer_annual_net": f"{new_net:.2f}",
+        "offer_monthly_net": f"{new_m_net:.2f}",
+        "offer_irpf": f"{new_irpf:.2f}",
+        "offer_effective_rate": f"{new_eff:.2f}",
+        "monthly_net_delta": f"{_quantize(new_m_net - cur_m_net):.2f}",
+        "annual_net_delta": f"{_quantize(new_net - cur_net):.2f}",
+    }

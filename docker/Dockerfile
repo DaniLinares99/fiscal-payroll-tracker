@@ -50,6 +50,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /opt/venv /opt/venv
 COPY --chown=appuser:appgroup .streamlit/ ./.streamlit/
 COPY --chown=appuser:appgroup src/ ./src/
+COPY --chown=appuser:appgroup pwa/ ./pwa/
 COPY --chown=appuser:appgroup migrations/ ./migrations/
 COPY --chown=appuser:appgroup pyproject.toml ./
 
@@ -60,4 +61,4 @@ EXPOSE 8501
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD sh -c 'curl --fail "http://localhost:${PORT:-8501}/_stcore/health" || exit 1'
 
-CMD ["sh", "-c", "exec streamlit run src/app.py --server.port=${PORT:-8501} --server.address=0.0.0.0"]
+CMD ["sh", "-c", "exec uvicorn src.api.main:app --host 0.0.0.0 --port ${PORT:-8501} --proxy-headers --forwarded-allow-ips='*'"]

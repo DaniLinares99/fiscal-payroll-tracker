@@ -88,6 +88,7 @@ class TokenPayload:
     role: str
     issued_at: datetime
     expires_at: datetime
+    jti: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +286,7 @@ def create_access_token(
     nif: str,
     *,
     role: str = "user",
+    jti: UUID | None = None,
     settings: Settings | None = None,
     expires_delta: timedelta | None = None,
 ) -> str:
@@ -304,6 +306,8 @@ def create_access_token(
         "iss": "fiscal-payroll-tracker",
         "aud": "authenticated",
     }
+    if jti is not None:
+        payload["jti"] = str(jti)
     return jwt.encode(payload, cfg.jwt_secret_key, algorithm=cfg.jwt_algorithm)
 
 
@@ -334,6 +338,8 @@ def decode_access_token(
         role = str(decoded.get("role", "user"))
         issued_at = datetime.fromtimestamp(int(decoded["iat"]), tz=UTC)
         expires_at = datetime.fromtimestamp(int(decoded["exp"]), tz=UTC)
+        raw_jti = decoded.get("jti")
+        parsed_jti = UUID(str(raw_jti)) if raw_jti else None
         return TokenPayload(
             user_id=user_id,
             email=email,
@@ -341,9 +347,68 @@ def decode_access_token(
             role=role,
             issued_at=issued_at,
             expires_at=expires_at,
+            jti=parsed_jti,
         )
     except (jwt.PyJWTError, ValueError, KeyError) as exc:
         raise AuthenticationError("Sesión inválida o expirada. Inicia sesión de nuevo.") from exc
+
+
+def create_mfa_challenge_token(
+    user_id: UUID,
+    email: str,
+    *,
+    settings: Settings | None = None,
+    expires_minutes: int = 5,
+) -> str:
+    """Issue a short-lived MFA challenge token before full session issuance."""
+    cfg = settings or get_settings()
+    now = datetime.now(UTC)
+    expire = now + timedelta(minutes=expires_minutes)
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "email": email.lower().strip(),
+        "purpose": "mfa_challenge",
+        "iat": int(now.timestamp()),
+        "exp": int(expire.timestamp()),
+        "iss": "fiscal-payroll-tracker",
+        "aud": "mfa-challenge",
+    }
+    return jwt.encode(payload, cfg.jwt_secret_key, algorithm=cfg.jwt_algorithm)
+
+
+def decode_mfa_challenge_token(
+    token: str,
+    settings: Settings | None = None,
+) -> tuple[UUID, str]:
+    """Verify and decode a short-lived MFA challenge token into (user_id, email)."""
+    cfg = settings or get_settings()
+    try:
+        decoded: dict[str, Any] = jwt.decode(
+            token,
+            cfg.jwt_secret_key,
+            algorithms=[cfg.jwt_algorithm],
+            audience="mfa-challenge",
+            options={"require": ["sub", "email", "purpose", "exp", "iat"]},
+        )
+        if decoded.get("purpose") != "mfa_challenge":
+            raise AuthenticationError("Token MFA inválido.")
+        return UUID(str(decoded["sub"])), str(decoded["email"]).lower().strip()
+    except (jwt.PyJWTError, ValueError, KeyError) as exc:
+        raise AuthenticationError(
+            "Desafío 2FA expirado o inválido. Inicia sesión de nuevo."
+        ) from exc
+
+
+def validate_pdf_upload(raw_bytes: bytes, *, max_bytes: int = 10 * 1024 * 1024) -> None:
+    """Verify PDF magic header and size bounds before passing bytes to pdfplumber."""
+    if not raw_bytes:
+        raise SecurityError("El archivo PDF está vacío.")
+    if len(raw_bytes) > max_bytes:
+        raise SecurityError(
+            f"El archivo supera el tamaño máximo permitido ({max_bytes // (1024 * 1024)} MB)."
+        )
+    if not raw_bytes.lstrip()[:5].startswith(b"%PDF-"):
+        raise SecurityError("Archivo rechazado: no tiene cabecera PDF válida (%PDF-).")
 
 
 def create_email_verification_token(

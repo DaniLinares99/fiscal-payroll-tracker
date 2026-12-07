@@ -1,0 +1,457 @@
+const root = document.getElementById("root");
+
+const state = {
+  lang: new URLSearchParams(location.search).get("lang") === "en" ? "en" : "es",
+  privacy: false,
+  isDemo: false,
+  user: null,
+  view: "dashboard",
+  year: new Date().getFullYear(),
+  summary: null,
+  pensionSummary: null,
+  payrolls: [],
+  pensions: [],
+  oncallConfig: null,
+  oncallShifts: [],
+  oncallCallouts: [],
+  oncallAudit: null,
+  yearlyHistory: [],
+  mfaToken: null,
+  authTab: "login",
+  msg: null,
+  msgType: "ok",
+};
+
+const NIF_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE";
+function validateNif(raw) {
+  const s = (raw || "").replace(/[\s.\-_/]+/g, "").toUpperCase();
+  if (!/^(?:[0-9]{8}|[XYZ][0-9]{7})[A-Z]$/.test(s)) return false;
+  const map = { X: "0", Y: "1", Z: "2" };
+  const num = (map[s[0]] || s[0]) + s.slice(1, 8);
+  return s[8] === NIF_LETTERS[parseInt(num, 10) % 23];
+}
+
+function eur(v) {
+  const n = Number(v || 0);
+  return `${n.toLocaleString("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    credentials: "include",
+    headers: opts.body instanceof FormData ? {} : { "Content-Type": "application/json" },
+    ...opts,
+  });
+  if (!res.ok) {
+    let detail = "Error";
+    try { detail = (await res.json()).detail || detail; } catch {}
+    throw new Error(detail);
+  }
+  const ct = res.headers.get("content-type") || "";
+  return ct.includes("application/json") ? res.json() : res;
+}
+
+function togglePrivacy() {
+  state.privacy = !state.privacy;
+  document.body.classList.toggle("privacy-mode", state.privacy);
+  render();
+}
+
+async function loadWorkspace() {
+  if (state.isDemo) {
+    const d = await api(`/api/v1/demo?year=${state.year}`);
+    state.user = d.user;
+    state.payrolls = d.payrolls;
+    state.summary = d.summary;
+    state.pensionSummary = d.pension_summary;
+    state.oncallAudit = d.oncall_audit;
+    return;
+  }
+  const [me, sum, pays, pens, ocCfg, ocSh, ocAud] = await Promise.all([
+    api("/api/v1/auth/me"),
+    api(`/api/v1/fiscal/summary?year=${state.year}`),
+    api(`/api/v1/payrolls?year=${state.year}`),
+    api(`/api/v1/pensions?year=${state.year}`),
+    api("/api/v1/oncall/config"),
+    api("/api/v1/oncall/shifts"),
+    api(`/api/v1/oncall/audit?year=${state.year}&month=${new Date().getMonth() + 1}`),
+  ]);
+  state.user = me.user;
+  state.summary = sum.summary;
+  state.pensionSummary = sum.pension_summary;
+  state.yearlyHistory = sum.yearly_history || [];
+  state.payrolls = pays.items;
+  state.pensions = pens.items;
+  state.oncallConfig = ocCfg.config;
+  state.oncallShifts = ocSh.shifts;
+  state.oncallCallouts = ocSh.callouts;
+  state.oncallAudit = ocAud.audit;
+}
+
+function renderAuth() {
+  const es = state.lang === "es";
+  root.innerHTML = `
+  <div class="auth-shell">
+    <section class="brand-showcase">
+      <div class="eyebrow">RGPD · POSTGRESQL RLS · LIRPF ESPAÑA</div>
+      <div class="brand-row">
+        <div class="brand-mark"><img src="/icon.svg" width="28" height="28" alt="Logo"/></div>
+        <h1 class="brand-title">FiscalTracker</h1>
+      </div>
+      <p class="brand-sub">${es ? "Control integral de nóminas españolas, guardias, plan de pensiones y proyección real de IRPF con seguridad de grado bancario." : "Complete Spanish payroll analytics, on-call auditing, pension tax savings & GDPR bank-grade security."}</p>
+      <div class="showcase-cards">
+        <div class="mini-card"><h4>🔒 ${es ? "Cifrado + RLS" : "Encrypted + RLS"}</h4><p>${es ? "NIF cifrado en reposo y aislamiento por fila." : "Encrypted tax ID & strict row isolation."}</p></div>
+        <div class="mini-card"><h4>⏱️ ${es ? "Auditor Guardias" : "On-Call Auditor"}</h4><p>${es ? "Importa .ics y concilia contra tu nómina." : "Import .ics & reconcile payslips."}</p></div>
+        <div class="mini-card"><h4>📊 ${es ? "Renta & Beckham" : "IRPF & Beckham"}</h4><p>${es ? "18 CCAA, 2.º pagador y Excel AEAT." : "18 regions, 24% flat & AEAT Excel."}</p></div>
+      </div>
+    </section>
+
+    <section class="auth-card">
+      <div class="auth-top">
+        <div style="display:flex;align-items:center;gap:0.55rem;">
+          <img src="/icon.svg" width="26" height="26" alt="FiscalTracker"/>
+          <strong>FiscalTracker</strong>
+        </div>
+        <div class="lang-pill">
+          <button id="lang-es" class="${es ? "active" : ""}">ES</button>
+          <button id="lang-en" class="${!es ? "active" : ""}">EN</button>
+        </div>
+      </div>
+
+      ${state.msg ? `<div class="alert alert-${state.msgType}">${state.msg}</div>` : ""}
+
+      ${state.mfaToken ? `
+        <form id="mfa-form">
+          <div class="field"><label>${es ? "Código 2FA (6 dígitos o recuperación)" : "2FA Code (6 digits or backup)"}</label><input id="mfa-code" required autocomplete="one-time-code" placeholder="123456"/></div>
+          <button class="btn btn-primary" type="submit">${es ? "Verificar 2FA" : "Verify 2FA"}</button>
+        </form>
+      ` : `
+        <button id="demo-btn" class="btn btn-secondary" style="margin-bottom:0.85rem;">👀 ${es ? "Probar Demo Interactiva (1 clic)" : "Try 1-Click Interactive Demo"}</button>
+        <div class="tabs">
+          <button id="tab-login" class="${state.authTab === "login" ? "active" : ""}">${es ? "Iniciar Sesión" : "Sign In"}</button>
+          <button id="tab-reg" class="${state.authTab === "register" ? "active" : ""}">${es ? "Crear Cuenta" : "Sign Up"}</button>
+        </div>
+        ${state.authTab === "login" ? `
+          <form id="login-form">
+            <div class="field"><label>${es ? "Correo electrónico" : "Email"}</label><input id="l-email" type="email" required placeholder="tu@empresa.es"/></div>
+            <div class="field"><label>${es ? "Contraseña" : "Password"}</label><input id="l-pwd" type="password" required placeholder="••••••••"/></div>
+            <button class="btn btn-primary" type="submit">${es ? "Entrar en mi espacio seguro" : "Sign in securely"}</button>
+          </form>
+          ${window.PublicKeyCredential ? `<button id="passkey-login-btn" class="btn btn-secondary" style="margin-top:0.55rem;">🔐 ${es ? "Entrar con Passkey / Biometría" : "Sign in with Passkey / FaceID"}</button>` : ""}
+        ` : `
+          <form id="reg-form">
+            <div class="field"><label>${es ? "Nombre completo" : "Full name"}</label><input id="r-name" required placeholder="Ana García"/></div>
+            <div class="field-row">
+              <div class="field"><label>${es ? "Correo" : "Email"}</label><input id="r-email" type="email" required placeholder="ana@empresa.es"/></div>
+              <div class="field"><label>NIF / NIE</label><input id="r-nif" required placeholder="12345678Z"/><div id="nif-hint" class="nif-hint"></div></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label>${es ? "Contraseña (8+)" : "Password (8+)"}</label><input id="r-pwd" type="password" minlength="8" required/></div>
+              <div class="field"><label>${es ? "Comunidad" : "Region"}</label><select id="r-region"><option>Madrid</option><option>Cataluña</option><option>Andalucía</option><option>Comunidad Valenciana</option><option>Galicia</option><option>Estatal (Referencia)</option></select></div>
+            </div>
+            <button class="btn btn-primary" type="submit">${es ? "Crear cuenta segura" : "Create secure account"}</button>
+          </form>
+        `}
+      `}
+    </section>
+  </div>`;
+
+  document.getElementById("lang-es").onclick = () => { state.lang = "es"; render(); };
+  document.getElementById("lang-en").onclick = () => { state.lang = "en"; render(); };
+
+  if (state.mfaToken) {
+    document.getElementById("mfa-form").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/v1/auth/2fa/verify-login", {
+          method: "POST",
+          body: JSON.stringify({ mfa_token: state.mfaToken, code: document.getElementById("mfa-code").value }),
+        });
+        state.mfaToken = null; state.msg = null;
+        await loadWorkspace(); render();
+      } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+    };
+    return;
+  }
+
+  document.getElementById("tab-login").onclick = () => { state.authTab = "login"; state.msg = null; render(); };
+  document.getElementById("tab-reg").onclick = () => { state.authTab = "register"; state.msg = null; render(); };
+  document.getElementById("demo-btn").onclick = async () => {
+    state.isDemo = true; state.msg = null;
+    await loadWorkspace(); render();
+  };
+
+  const lf = document.getElementById("login-form");
+  if (lf) {
+    lf.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const res = await api("/api/v1/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ email: document.getElementById("l-email").value, password: document.getElementById("l-pwd").value }),
+        });
+        if (res.mfa_required) { state.mfaToken = res.mfa_token; state.msg = null; render(); return; }
+        state.msg = null; await loadWorkspace(); render();
+      } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+    };
+  }
+
+  const rf = document.getElementById("reg-form");
+  if (rf) {
+    const nifInput = document.getElementById("r-nif");
+    const nifHint = document.getElementById("nif-hint");
+    nifInput.oninput = () => {
+      const val = nifInput.value.trim();
+      if (!val) { nifHint.textContent = ""; return; }
+      const ok = validateNif(val);
+      nifHint.className = `nif-hint ${ok ? "nif-ok" : "nif-bad"}`;
+      nifHint.textContent = ok ? "✓ NIF/NIE válido (Módulo 23)" : "✗ Formato o letra de control incorrecta";
+    };
+    rf.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const res = await api("/api/v1/auth/register", {
+          method: "POST",
+          body: JSON.stringify({
+            full_name: document.getElementById("r-name").value,
+            email: document.getElementById("r-email").value,
+            nif: nifInput.value,
+            password: document.getElementById("r-pwd").value,
+            autonomous_region: document.getElementById("r-region").value,
+            annual_payments: 12,
+          }),
+        });
+        if (res.requires_verification) {
+          state.msg = "Revisa tu correo electrónico para activar la cuenta."; state.msgType = "ok"; state.authTab = "login"; render(); return;
+        }
+        state.msg = null; await loadWorkspace(); render();
+      } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+    };
+  }
+}
+
+function renderApp() {
+  const s = state.summary;
+  const pen = state.pensionSummary;
+  const aud = state.oncallAudit;
+  const es = state.lang === "es";
+
+  const navs = [
+    ["dashboard", "📊", es ? "Dashboard" : "Dashboard"],
+    ["oncall", "⏱️", es ? "Guardias" : "On-Call"],
+    ["pensions", "🏦", es ? "Pensiones" : "Pensions"],
+    ["payrolls", "📄", es ? "Nóminas" : "Payslips"],
+    ["profile", "🛡️", es ? "Seguridad" : "Security"],
+  ];
+
+  let bodyHtml = "";
+  if (state.view === "dashboard" && s) {
+    const q4Margin = pen ? Number(pen.remaining_individual_margin || 0) : 0;
+    bodyHtml = `
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">${es ? "Bruto YTD" : "Gross YTD"}</div><div class="kpi-val sensitive">${eur(s.total_gross)}</div><div class="kpi-sub">${s.payrolls_count} nóminas · ${s.distinct_payers} pagador(es)</div></div>
+        <div class="kpi-card"><div class="kpi-label">${es ? "Neto YTD" : "Net YTD"}</div><div class="kpi-val sensitive">${eur(s.total_net)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${es ? "IRPF Retenido" : "IRPF Withheld"}</div><div class="kpi-val sensitive">${eur(s.total_irpf)}</div><div class="kpi-sub">${s.effective_irpf_rate}%</div></div>
+        <div class="kpi-card"><div class="kpi-label">${es ? "Renta Estimada" : "Est. Renta"}</div><div class="kpi-val sensitive">${eur(s.projected_renta_delta)}</div><div class="kpi-sub">${s.retention_label}</div></div>
+      </div>
+      ${s.multi_payer_alert ? `<div class="alert alert-warn">⚠️ ${s.multi_payer_alert}</div>` : ""}
+      ${q4Margin > 0 ? `<div class="alert alert-ok">🎯 <strong>Alerta Q4:</strong> Te quedan <span class="sensitive">${eur(q4Margin)}</span> de margen en tu Plan de Pensiones individual (ahorro estimado actual: <span class="sensitive">${eur(pen.estimated_tax_savings_eur)}</span>).</div>` : ""}
+      <div class="panel">
+        <h3>📑 ${es ? "Exportación Listo para la Renta (Casillas AEAT)" : "Tax-Ready Exports (AEAT Modelo 100)"}</h3>
+        <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
+          ${!state.isDemo ? `
+            <a class="btn btn-primary btn-sm" href="/api/v1/fiscal/report.pdf?year=${state.year}">⬇️ PDF Modelo 100</a>
+            <a class="btn btn-secondary btn-sm" href="/api/v1/fiscal/report.xlsx?year=${state.year}">⬇️ Excel (.xlsx)</a>
+          ` : `<span style="color:var(--muted);font-size:0.86rem;">${es ? "Crea una cuenta para descargar PDF/Excel de tus datos reales." : "Sign up to download PDF/Excel for your real payslips."}</span>`}
+        </div>
+      </div>
+    `;
+  } else if (state.view === "oncall") {
+    bodyHtml = `
+      <div class="panel">
+        <h3>⏱️ ${es ? "Auditor de Guardias y Conciliación" : "On-Call & Overtime Reconciliation"}</h3>
+        ${aud ? `
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-label">Días Guardia</div><div class="kpi-val">${aud.standby_days}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Horas Extra</div><div class="kpi-val">${aud.overtime_hours} h</div></div>
+            <div class="kpi-card"><div class="kpi-label">Devengo Teórico</div><div class="kpi-val sensitive">${eur(aud.theoretical_total_eur)}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Diferencia Nómina</div><div class="kpi-val sensitive">${eur(aud.discrepancy_eur)}</div><div class="kpi-sub">${aud.status}</div></div>
+          </div>
+          ${aud.hr_claim_draft ? `<div class="alert alert-warn"><strong>Borrador Reclamación RRHH:</strong><pre style="white-space:pre-wrap;margin-top:0.4rem;font-family:inherit;">${aud.hr_claim_draft}</pre></div>` : ""}
+        ` : ""}
+        ${!state.isDemo ? `
+          <form id="ics-form" style="margin-top:1rem;">
+            <div class="field"><label>Importar calendario de guardias (.ics)</label><input id="ics-file" type="file" accept=".ics" required/></div>
+            <button class="btn btn-primary btn-sm" type="submit">📅 Importar .ics</button>
+          </form>
+        ` : ""}
+      </div>
+    `;
+  } else if (state.view === "pensions") {
+    bodyHtml = `
+      <div class="panel">
+        <h3>🏦 ${es ? "Plan de Pensiones" : "Pension Plan"} (${state.year})</h3>
+        ${pen ? `<p style="margin-bottom:0.8rem;">Aportado: <strong class="sensitive">${eur(pen.total_contributed || pen.individual_contributed)}</strong> · Ahorro fiscal IRPF estimado: <strong class="sensitive">${eur(pen.estimated_tax_savings_eur)}</strong></p>` : ""}
+        ${!state.isDemo ? `
+          <form id="pen-form" class="field-row">
+            <div class="field"><label>Importe (€)</label><input id="pen-amt" type="number" step="0.01" min="1" required/></div>
+            <div class="field"><label>Entidad</label><input id="pen-prov" placeholder="Indexa / MyInvestor"/></div>
+            <button class="btn btn-primary btn-sm" type="submit">➕ Registrar aportación</button>
+          </form>
+        ` : ""}
+      </div>
+    `;
+  } else if (state.view === "payrolls") {
+    bodyHtml = `
+      <div class="panel">
+        <h3>📄 ${es ? "Subida Masiva (Bulk PDF)" : "Bulk PDF Upload"}</h3>
+        ${!state.isDemo ? `
+          <form id="bulk-pdf-form" style="display:flex;gap:0.7rem;flex-wrap:wrap;align-items:center;">
+            <input id="pdf-files" type="file" accept=".pdf" multiple required/>
+            <button class="btn btn-primary btn-sm" type="submit">📤 Procesar lote PDF</button>
+          </form>
+        ` : `<p style="color:var(--muted);font-size:0.86rem;">Modo demo de solo lectura.</p>`}
+      </div>
+      <div class="panel">
+        <h3>📑 ${es ? "Historial de Nóminas" : "Payslip History"}</h3>
+        <table><thead><tr><th>Periodo</th><th>Empresa</th><th>Bruto</th><th>IRPF</th><th>Neto</th></tr></thead><tbody>
+        ${state.payrolls.map((p) => `<tr><td>${p.year}-${String(p.month).padStart(2, "0")}</td><td class="sensitive">${p.company_name}</td><td class="sensitive">${eur(p.gross_salary)}</td><td class="sensitive">${eur(p.irpf_amount)}</td><td class="sensitive">${eur(p.net_salary)}</td></tr>`).join("")}
+        </tbody></table>
+      </div>
+    `;
+  } else {
+    bodyHtml = `
+      <div class="panel">
+        <h3>🛡️ ${es ? "Perfil, 2FA y Derechos RGPD" : "Profile, 2FA & GDPR Rights"}</h3>
+        <p style="margin-bottom:0.8rem;">NIF: <strong class="sensitive">${state.user.nif}</strong> · Región: <strong>${state.user.autonomous_region}</strong> · 2FA: <strong>${state.user.totp_enabled ? "✅ Activo" : "⏳ Inactivo"}</strong></p>
+        ${!state.isDemo ? `
+          <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
+            <button id="setup-2fa-btn" class="btn btn-secondary btn-sm">🔐 Configurar 2FA (TOTP)</button>
+            <a class="btn btn-secondary btn-sm" href="/api/v1/fiscal/export.json">📦 Exportar JSON (Art. 20 RGPD)</a>
+            <button id="logout-all-btn" class="btn btn-secondary btn-sm">🚪 Cerrar todas las sesiones</button>
+          </div>
+          <div id="totp-box" style="margin-top:1rem;"></div>
+        ` : ""}
+      </div>
+    `;
+  }
+
+  root.innerHTML = `
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand-row"><img src="/icon.svg" width="28" height="28"/><strong>FiscalTracker</strong></div>
+      <div style="font-size:0.82rem;color:var(--muted);">${state.user.full_name}<br/><span class="sensitive">${state.user.email}</span></div>
+      ${navs.map(([id, icon, lbl]) => `<button class="nav-item ${state.view === id ? "active" : ""}" data-nav="${id}">${icon} ${lbl}</button>`).join("")}
+      <div style="margin-top:auto;display:grid;gap:0.5rem;">
+        <button id="privacy-btn" class="btn btn-secondary btn-sm">${state.privacy ? "🙈 Quitar Blur" : "👁️ Modo Privacidad"}</button>
+        <button id="exit-btn" class="btn btn-danger btn-sm">${state.isDemo ? "Salir de Demo" : "Cerrar sesión"}</button>
+      </div>
+    </aside>
+    <main class="main-area">
+      <div class="topbar">
+        <h2>${navs.find((n) => n[0] === state.view)[2]} · ${state.year}</h2>
+        <div style="display:flex;gap:0.5rem;align-items:center;">
+          <button id="m-privacy-btn" class="btn btn-secondary btn-sm">${state.privacy ? "🙈" : "👁️"}</button>
+        </div>
+      </div>
+      ${state.isDemo ? `<div class="alert alert-ok">🧪 <strong>Sandbox Demo 2.0:</strong> Datos sintéticos en memoria (2 pagadores, guardia con discrepancia y plan de pensiones).</div>` : ""}
+      ${bodyHtml}
+    </main>
+    <nav class="bottom-nav">
+      ${navs.map(([id, icon, lbl]) => `<button class="${state.view === id ? "active" : ""}" data-nav="${id}"><span>${icon}</span><span>${lbl}</span></button>`).join("")}
+    </nav>
+  </div>`;
+
+  document.querySelectorAll("[data-nav]").forEach((el) => {
+    el.onclick = () => { state.view = el.getAttribute("data-nav"); render(); };
+  });
+  document.getElementById("privacy-btn").onclick = togglePrivacy;
+  document.getElementById("m-privacy-btn").onclick = togglePrivacy;
+  document.getElementById("exit-btn").onclick = async () => {
+    if (!state.isDemo) await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
+    state.isDemo = false; state.user = null; render();
+  };
+
+  const bulkForm = document.getElementById("bulk-pdf-form");
+  if (bulkForm) {
+    bulkForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData();
+      for (const f of document.getElementById("pdf-files").files) fd.append("files", f);
+      await api("/api/v1/payrolls/upload", { method: "POST", body: fd });
+      await loadWorkspace(); render();
+    };
+  }
+  const icsForm = document.getElementById("ics-form");
+  if (icsForm) {
+    icsForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData();
+      fd.append("file", document.getElementById("ics-file").files[0]);
+      await api("/api/v1/oncall/import-ics", { method: "POST", body: fd });
+      await loadWorkspace(); render();
+    };
+  }
+  const penForm = document.getElementById("pen-form");
+  if (penForm) {
+    penForm.onsubmit = async (e) => {
+      e.preventDefault();
+      await api("/api/v1/pensions", {
+        method: "POST",
+        body: JSON.stringify({
+          fiscal_year: state.year,
+          contribution_date: new Date().toISOString().slice(0, 10),
+          plan_type: "individual",
+          amount: document.getElementById("pen-amt").value,
+          provider_name: document.getElementById("pen-prov").value,
+        }),
+      });
+      await loadWorkspace(); render();
+    };
+  }
+  const s2fa = document.getElementById("setup-2fa-btn");
+  if (s2fa) {
+    s2fa.onclick = async () => {
+      const data = await api("/api/v1/auth/2fa/setup", { method: "POST" });
+      document.getElementById("totp-box").innerHTML = `
+        <div style="background:#fff;padding:0.75rem;border-radius:12px;width:fit-content;margin-bottom:0.75rem;">${data.qr_svg}</div>
+        <form id="confirm-2fa-form" style="display:flex;gap:0.5rem;">
+          <input id="c2fa-code" placeholder="Código 6 dígitos" required/>
+          <button class="btn btn-primary btn-sm" type="submit">Activar 2FA</button>
+        </form>`;
+      document.getElementById("confirm-2fa-form").onsubmit = async (ev) => {
+        ev.preventDefault();
+        const res = await api("/api/v1/auth/2fa/confirm", {
+          method: "POST",
+          body: JSON.stringify({ code: document.getElementById("c2fa-code").value }),
+        });
+        alert("Códigos de recuperación (guárdalos):\n" + res.recovery_codes.join("\n"));
+        await loadWorkspace(); render();
+      };
+    };
+  }
+  const lall = document.getElementById("logout-all-btn");
+  if (lall) {
+    lall.onclick = async () => {
+      await api("/api/v1/auth/logout-all", { method: "POST" });
+      state.user = null; render();
+    };
+  }
+}
+
+function render() {
+  if (!state.user) renderAuth();
+  else renderApp();
+}
+
+(async () => {
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  const qp = new URLSearchParams(location.search);
+  if (qp.get("demo") === "1") {
+    state.isDemo = true;
+    await loadWorkspace().catch(() => {});
+  } else {
+    await loadWorkspace().catch(() => { state.user = null; });
+  }
+  render();
+})();

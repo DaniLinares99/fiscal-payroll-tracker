@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 
 from fpdf import FPDF, XPos, YPos
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
 
 from src.models import FiscalSummary, PayrollRead, UserProfileRead
+from src.pensions import PensionReadSchema
 from src.security import mask_nif
 
 _MONTH_NAMES: dict[int, str] = {
@@ -179,12 +183,46 @@ def generate_annual_fiscal_report_pdf(
 
     pdf.ln(5)
 
-    # Section 3: Monthly Payroll Detail Table
+    # Section 3: Casillas Orientativas Modelo 100 (AEAT)
     pdf.set_font("Helvetica", "B", 12)
     pdf.cell(
         0,
         8,
-        "  3. Detalle Mensual de Nominas Registradas",
+        "  3. Casillas Orientativas Modelo 100 (Renta AEAT)",
+        fill=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.ln(2)
+    pdf.set_font("Helvetica", "", 9.5)
+    aeat_rows = [
+        ("[0003] Retribuciones dinerarias / brutas (YTD)", _fmt_eur(summary.total_gross)),
+        ("[0013] Cotizaciones a la Seguridad Social", _fmt_eur(summary.total_ss)),
+        ("[0019] Otros gastos deducibles (Art. 19.2.f LIRPF)", "2.000,00 EUR"),
+        ("[0596] Retenciones por rendimientos del trabajo", _fmt_eur(summary.total_irpf)),
+    ]
+    for box_label, box_val in aeat_rows:
+        pdf.cell(125, 6.5, _safe_latin1(box_label), border="B")
+        pdf.set_font("Helvetica", "B", 9.5)
+        pdf.cell(
+            0,
+            6.5,
+            _safe_latin1(box_val),
+            border="B",
+            align="R",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        pdf.set_font("Helvetica", "", 9.5)
+
+    pdf.ln(5)
+
+    # Section 4: Monthly Payroll Detail Table
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(
+        0,
+        8,
+        "  4. Detalle Mensual de Nominas Registradas",
         fill=True,
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
@@ -231,3 +269,99 @@ def generate_annual_fiscal_report_pdf(
     )
 
     return bytes(pdf.output())
+
+
+def generate_annual_fiscal_report_xlsx(
+    user: UserProfileRead,
+    summary: FiscalSummary,
+    payrolls: Sequence[PayrollRead],
+    pensions: Sequence[PensionReadSchema] = (),
+) -> bytes:
+    """Generate a multi-sheet Excel (.xlsx) workbook ready for Renta Web / tax advisors."""
+    wb = Workbook()
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="0F172A")
+
+    ws_aeat = wb.active
+    assert ws_aeat is not None
+    ws_aeat.title = "Resumen AEAT"
+    ws_aeat.append(["Concepto / Casilla Modelo 100", "Importe / Valor"])
+    for cell in ws_aeat[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+
+    rows = [
+        ("Titular", user.full_name),
+        ("NIF/NIE (Enmascarado)", mask_nif(user.nif)),
+        ("Ejercicio Fiscal", summary.year),
+        ("Comunidad Autónoma", summary.autonomous_region),
+        ("Régimen Ley Beckham (24%)", "Sí" if summary.is_beckham_regime else "No"),
+        ("[0003] Bruto Acumulado (YTD €)", float(summary.total_gross)),
+        ("[0013] Seguridad Social (YTD €)", float(summary.total_ss)),
+        ("[0019] Gastos Deducibles Art. 19 (€)", 2000.00),
+        ("[0596] Retenciones IRPF (YTD €)", float(summary.total_irpf)),
+        ("Neto Percibido (YTD €)", float(summary.total_net)),
+        ("Cuota LIRPF Anual Estimada (€)", float(summary.estimated_annual_irpf_liability)),
+        ("Resultado Renta Estimado (€)", float(summary.projected_renta_delta)),
+    ]
+    for r in rows:
+        ws_aeat.append(list(r))
+    ws_aeat.column_dimensions["A"].width = 42
+    ws_aeat.column_dimensions["B"].width = 24
+
+    ws_pay = wb.create_sheet("Nóminas Mensuales")
+    ws_pay.append(
+        [
+            "Año",
+            "Mes",
+            "Extra",
+            "Empresa",
+            "CIF",
+            "Bruto (€)",
+            "SS (€)",
+            "IRPF (%)",
+            "IRPF (€)",
+            "Exento Flex (€)",
+            "Neto (€)",
+        ]
+    )
+    for cell in ws_pay[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+    for p in payrolls:
+        ws_pay.append(
+            [
+                p.year,
+                p.month,
+                "Sí" if p.is_extra_pay else "No",
+                p.company_name,
+                p.company_cif,
+                float(p.gross_salary),
+                float(p.ss_contribution),
+                float(p.irpf_rate),
+                float(p.irpf_amount),
+                float(p.flexible_exempt_amount),
+                float(p.net_salary),
+            ]
+        )
+
+    ws_pen = wb.create_sheet("Plan de Pensiones")
+    ws_pen.append(["Año", "Fecha", "Tipo", "Entidad", "Importe (€)", "Notas"])
+    for cell in ws_pen[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+    for c in pensions:
+        ws_pen.append(
+            [
+                c.fiscal_year,
+                c.contribution_date.isoformat(),
+                c.plan_type,
+                c.provider_name,
+                float(c.amount),
+                c.notes,
+            ]
+        )
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

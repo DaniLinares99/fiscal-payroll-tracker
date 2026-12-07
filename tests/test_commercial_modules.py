@@ -1,0 +1,450 @@
+"""Tests for bank-grade crypto, 2FA, sessions, on-call auditor, pensions, billing & FastAPI."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+from collections.abc import Iterator
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+from uuid import uuid4
+
+import pyotp
+import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+from src.api.main import create_app
+from src.billing import FeatureGate, verify_lemonsqueezy_signature
+from src.config import Settings
+from src.crypto import FieldEncryptor, consume_recovery_code, generate_recovery_codes
+from src.database import DatabaseManager, PayrollRepository, UserRepository
+from src.engine import compare_new_job_offer, estimate_annual_irpf_liability
+from src.models import PayrollRead, UserProfileRead, UserRegisterSchema
+from src.oncall import (
+    CalloutReadSchema,
+    RateConfigSchema,
+    ShiftReadSchema,
+    compute_monthly_oncall_audit,
+    parse_ics_shifts,
+)
+from src.pensions import PensionReadSchema, compute_pension_tax_summary
+from src.report import generate_annual_fiscal_report_xlsx
+from src.security import validate_pdf_upload
+
+
+@pytest.fixture
+def temp_db(tmp_path: Path) -> Iterator[tuple[DatabaseManager, UserRepository, PayrollRepository]]:
+    db_file = tmp_path / "commercial.db"
+    settings = Settings(
+        app_env="test",
+        database_url=f"sqlite:///{db_file}",
+        jwt_secret_key="test-commercial-secret-key-at-least-32-bytes!",
+        require_email_verification=False,
+    )
+    manager = DatabaseManager(settings=settings)
+    manager.init_db()
+    yield manager, UserRepository(manager, settings=settings), PayrollRepository(manager)
+    manager.dispose()
+
+
+def test_field_encryptor_key_rotation_and_blind_index() -> None:
+    k1 = Fernet.generate_key().decode("ascii")
+    k2 = Fernet.generate_key().decode("ascii")
+    s_old = Settings(
+        data_encryption_keys=k1,
+        blind_index_pepper="pepper-secret-1",
+        jwt_secret_key="test-commercial-secret-key-at-least-32-bytes!",
+    )
+    enc_old = FieldEncryptor(s_old)
+    ct = enc_old.encrypt("12345678Z")
+    idx1 = enc_old.blind_index_nif("12.345.678-z")
+
+    # Rotate to k2 while keeping k1 as fallback
+    s_rot = Settings(
+        data_encryption_keys=f"{k2},{k1}",
+        blind_index_pepper="pepper-secret-1",
+        jwt_secret_key="test-commercial-secret-key-at-least-32-bytes!",
+    )
+    enc_rot = FieldEncryptor(s_rot)
+    assert enc_rot.decrypt(ct) == "12345678Z"
+    assert enc_rot.blind_index_nif("12345678Z") == idx1
+
+
+def test_totp_2fa_recovery_and_session_revocation(
+    temp_db: tuple[DatabaseManager, UserRepository, PayrollRepository],
+) -> None:
+    _, user_repo, _ = temp_db
+    reg = user_repo.register_user(
+        UserRegisterSchema(
+            email="sec2fa@empresa.es",
+            password="StrongPassword123!",
+            full_name="Sec User",
+            nif="12345678Z",
+        )
+    )
+    uid = reg.profile.user_id
+
+    secret, uri, qr_svg = user_repo.begin_totp_setup(uid)
+    assert "otpauth://totp/" in uri
+    assert "<svg" in qr_svg
+
+    code = pyotp.TOTP(secret).now()
+    recovery = user_repo.confirm_totp_setup(uid, code)
+    assert len(recovery) == 8
+
+    # Verify with TOTP and with single-use recovery code
+    assert user_repo.verify_totp_or_recovery(uid, code).user_id == uid
+    assert user_repo.verify_totp_or_recovery(uid, recovery[0]).user_id == uid
+
+    # Reusing the same recovery code must fail
+    plain_codes, hashed_json = generate_recovery_codes(2)
+    ok, rem = consume_recovery_code(plain_codes[0], hashed_json)
+    assert ok is True
+    ok_again, _ = consume_recovery_code(plain_codes[0], rem)
+    assert ok_again is False
+
+    # Revocable sessions
+    _, jti1 = user_repo.issue_session(reg.profile, user_agent_hash="ua1")
+    _, jti2 = user_repo.issue_session(reg.profile, user_agent_hash="ua2")
+    assert user_repo.is_session_active(uid, jti1) is True
+    user_repo.revoke_session(uid, jti1)
+    assert user_repo.is_session_active(uid, jti1) is False
+    assert user_repo.is_session_active(uid, jti2) is True
+    assert user_repo.revoke_all_sessions(uid) == 1
+    assert user_repo.is_session_active(uid, jti2) is False
+
+
+def test_oncall_midnight_split_ics_import_and_reconciliation() -> None:
+    ics_payload = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        b"BEGIN:VEVENT\r\nUID:shift-001\r\nSUMMARY:Guardia Fin de Semana\r\n"
+        b"DTSTART:20261224T180000Z\r\nDTEND:20261226T080000Z\r\nEND:VEVENT\r\n"
+        b"END:VCALENDAR\r\n"
+    )
+    imported = parse_ics_shifts(ics_payload, keyword_filter="Guardia")
+    assert len(imported) == 1
+    assert imported[0].external_uid == "shift-001"
+
+    uid = uuid4()
+    shift = ShiftReadSchema(
+        id=uuid4(),
+        user_id=uid,
+        starts_at=imported[0].starts_at,
+        ends_at=imported[0].ends_at,
+        shift_type="standby",
+        source="ics_import",
+        external_uid="shift-001",
+        notes="Guardia Navidad",
+    )
+    callout = CalloutReadSchema(
+        id=uuid4(),
+        user_id=uid,
+        shift_id=shift.id,
+        starts_at=datetime(2026, 12, 25, 10, 0, tzinfo=UTC),
+        ends_at=datetime(2026, 12, 25, 12, 0, tzinfo=UTC),
+        is_billable_overtime=True,
+        resolution_notes="Incident",
+    )
+    cfg = RateConfigSchema(
+        base_annual_salary=Decimal("35200.00"),  # 20.00 EUR/h at 1760h
+        annual_convention_hours=Decimal("1760.00"),
+        overtime_holiday_multiplier=Decimal("2.00"),
+        standby_weekday_rate=Decimal("30.00"),
+        standby_saturday_rate=Decimal("45.00"),
+        standby_special_holiday_rate=Decimal("90.00"),
+    )
+    payroll = PayrollRead(
+        id=uuid4(),
+        user_id=uid,
+        company_name="Cloud S.L.",
+        company_cif="B12345678",
+        employee_nif="12345678Z",
+        year=2026,
+        month=12,
+        is_extra_pay=False,
+        gross_salary=Decimal("3000.00"),
+        ss_contribution=Decimal("190.00"),
+        irpf_rate=Decimal("18.00"),
+        irpf_amount=Decimal("540.00"),
+        net_salary=Decimal("2270.00"),
+        variable_concepts_json=json.dumps([{"label": "ON CALL", "amount": "100.00"}]),
+        source_filename="dic.pdf",
+        document_sha256="a" * 64,
+        created_at=datetime.now(UTC),
+    )
+    audit = compute_monthly_oncall_audit(
+        year=2026,
+        month=12,
+        config=cfg,
+        shifts=[shift],
+        callouts=[callout],
+        payrolls=[payroll],
+        autonomous_region="Madrid",
+    )
+    # Dec 24 (weekday 30) + Dec 25 (special 90) + Dec 26 (Saturday 45) = 165.00 standby
+    # 2h holiday overtime * 20 * 2.0 = 80.00 overtime -> total 245.00 vs 100.00 paid
+    assert audit.theoretical_standby_eur == Decimal("165.00")
+    assert audit.theoretical_overtime_eur == Decimal("80.00")
+    assert audit.status == "UNDERPAID"
+    assert audit.discrepancy_eur == Decimal("-145.00")
+    assert "145.00" in audit.hr_claim_draft
+
+
+def test_pension_tax_savings_flexible_pay_offer_and_xlsx() -> None:
+    uid = uuid4()
+    contribs = [
+        PensionReadSchema(
+            id=uuid4(),
+            user_id=uid,
+            fiscal_year=2026,
+            contribution_date=date(2026, 6, 1),
+            plan_type="individual",
+            amount=Decimal("1000.00"),
+            provider_name="Indexa",
+            notes="",
+        )
+    ]
+    pen = compute_pension_tax_summary(
+        fiscal_year=2026,
+        contributions=contribs,
+        projected_annual_gross=Decimal("45000.00"),
+        projected_annual_ss=Decimal("2900.00"),
+        autonomous_region="Madrid",
+    )
+    assert pen.deductible_amount == Decimal("1000.00")
+    assert pen.remaining_individual_margin == Decimal("500.00")
+    assert pen.estimated_tax_savings_eur > Decimal("250.00")
+
+    # Flexible exempt reduces IRPF liability
+    liab_std = estimate_annual_irpf_liability(Decimal("40000.00"), Decimal("2500.00"))
+    liab_flex = estimate_annual_irpf_liability(
+        Decimal("40000.00"), Decimal("2500.00"), flexible_exempt_total=Decimal("2000.00")
+    )
+    assert liab_flex < liab_std
+
+    cmp = compare_new_job_offer(
+        current_annual_gross=Decimal("40000.00"),
+        offer_annual_gross=Decimal("55000.00"),
+    )
+    assert Decimal(cmp["monthly_net_delta"]) > Decimal("0.00")
+
+    user = UserProfileRead(
+        user_id=uid,
+        email="x@empresa.es",
+        full_name="Test",
+        nif="12345678Z",
+        annual_payments=12,
+        autonomous_region="Madrid",
+        created_at=datetime.now(UTC),
+    )
+    xlsx = generate_annual_fiscal_report_xlsx(
+        user,
+        compute_fiscal_summary_helper(uid),
+        [],
+        contribs,
+    )
+    assert xlsx.startswith(b"PK\x03\x04")
+
+
+def compute_fiscal_summary_helper(uid: object) -> object:
+    from src.engine import compute_fiscal_summary
+
+    return compute_fiscal_summary([], year=2026)
+
+
+def test_billing_webhook_signature_and_feature_gate(
+    temp_db: tuple[DatabaseManager, UserRepository, PayrollRepository],
+) -> None:
+    db, _, _ = temp_db
+    uid = uuid4()
+    gate_off = FeatureGate(db, Settings(billing_enabled=False))
+    assert gate_off.has_access(uid, "oncall_auditor") is True
+
+    gate_on = FeatureGate(db, Settings(billing_enabled=True))
+    assert gate_on.has_access(uid, "oncall_auditor") is False
+
+    body = b'{"meta":{"event_name":"subscription_created"}}'
+    sig = hmac.new(b"whsec_test", body, hashlib.sha256).hexdigest()
+    assert verify_lemonsqueezy_signature(body, sig, "whsec_test") is True
+    assert verify_lemonsqueezy_signature(body, "bad", "whsec_test") is False
+
+
+def test_validate_pdf_upload_rejects_non_pdf() -> None:
+    from src.security import SecurityError
+
+    with pytest.raises(SecurityError):
+        validate_pdf_upload(b"<html>not a pdf</html>")
+    validate_pdf_upload(b"%PDF-1.7 valid header")
+
+
+def test_fastapi_endpoints_and_security_headers() -> None:
+    app = create_app()
+    client = TestClient(app)
+
+    r_health = client.get("/health")
+    assert r_health.status_code == 200
+    assert r_health.headers["X-Content-Type-Options"] == "nosniff"
+    assert r_health.headers["X-Frame-Options"] == "DENY"
+
+    r_demo = client.get("/api/v1/demo?year=2026")
+    assert r_demo.status_code == 200
+    data = r_demo.json()
+    assert len(data["payrolls"]) == 8
+    assert data["oncall_audit"]["status"] == "UNDERPAID"
+
+
+def test_fastapi_full_authenticated_workflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "e2e_api.db"
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-e2e-api-secret-key-at-least-32-bytes!")
+    monkeypatch.setenv("REQUIRE_EMAIL_VERIFICATION", "false")
+    monkeypatch.setenv("LEMONSQUEEZY_WEBHOOK_SECRET", "whsec_e2e")
+
+    from src.api import deps
+    from src.config import get_settings
+
+    get_settings.cache_clear()
+    deps.get_db_manager.cache_clear()
+
+    client = TestClient(create_app())
+
+    # 1. Register & authenticate via HttpOnly cookie
+    r_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "apiuser@empresa.es",
+            "password": "StrongPassword123!",
+            "full_name": "API User",
+            "nif": "12345678Z",
+            "annual_payments": 12,
+            "autonomous_region": "Madrid",
+        },
+    )
+    assert r_reg.status_code == 200
+    assert r_reg.json()["user"]["email"] == "apiuser@empresa.es"
+
+    # 2. Me & profile update
+    assert client.get("/api/v1/auth/me").status_code == 200
+    r_prof = client.patch(
+        "/api/v1/auth/profile",
+        json={"dependents_count": 1, "is_beckham_regime": False},
+    )
+    assert r_prof.status_code == 200
+    assert r_prof.json()["user"]["dependents_count"] == 1
+
+    # 3. Create, list, update payroll
+    r_pay = client.post(
+        "/api/v1/payrolls",
+        json={
+            "company_name": "Tech Iberia S.L.",
+            "company_cif": "B12345678",
+            "employee_nif": "12345678Z",
+            "year": 2026,
+            "month": 11,
+            "gross_salary": "4000.00",
+            "ss_contribution": "250.00",
+            "irpf_rate": "20.00",
+            "irpf_amount": "800.00",
+            "net_salary": "2950.00",
+        },
+    )
+    assert r_pay.status_code == 200
+    pid = r_pay.json()["item"]["id"]
+    assert len(client.get("/api/v1/payrolls?year=2026").json()["items"]) == 1
+    assert (
+        client.patch(
+            f"/api/v1/payrolls/{pid}",
+            json={
+                "company_name": "Tech Iberia S.L.",
+                "year": 2026,
+                "month": 11,
+                "gross_salary": "4100.00",
+                "ss_contribution": "250.00",
+                "irpf_rate": "20.00",
+                "irpf_amount": "820.00",
+                "net_salary": "3030.00",
+            },
+        ).status_code
+        == 200
+    )
+
+    # 4. Pensions & On-Call
+    r_pen = client.post(
+        "/api/v1/pensions",
+        json={
+            "fiscal_year": 2026,
+            "contribution_date": "2026-11-15",
+            "plan_type": "individual",
+            "amount": "1200.00",
+            "provider_name": "Indexa",
+        },
+    )
+    assert r_pen.status_code == 200
+    assert len(client.get("/api/v1/pensions?year=2026").json()["items"]) == 1
+
+    assert (
+        client.put("/api/v1/oncall/config", json={"base_annual_salary": "48000.00"}).status_code
+        == 200
+    )
+    r_sh = client.post(
+        "/api/v1/oncall/shifts",
+        json={
+            "starts_at": "2026-11-06T18:00:00Z",
+            "ends_at": "2026-11-09T08:00:00Z",
+            "shift_type": "standby",
+        },
+    )
+    assert r_sh.status_code == 200
+    assert client.get("/api/v1/oncall/audit?year=2026&month=11").status_code == 200
+
+    # 5. Fiscal summary, simulator, offer comparator & exports
+    assert client.get("/api/v1/fiscal/summary?year=2026").status_code == 200
+    assert (
+        client.post(
+            "/api/v1/fiscal/simulate",
+            json={"year": 2026, "salary_change_pct": "10.00"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/fiscal/compare-offer",
+            json={"current_annual_gross": "48000.00", "offer_annual_gross": "60000.00"},
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/v1/fiscal/report.pdf?year=2026").content.startswith(b"%PDF-")
+    assert client.get("/api/v1/fiscal/report.xlsx?year=2026").content.startswith(b"PK\x03\x04")
+    assert client.get("/api/v1/fiscal/export.json").status_code == 200
+
+    # 6. Billing status & webhook + logout
+    assert client.get("/api/v1/billing/status").json()["billing_enabled"] is False
+    uid = r_reg.json()["user"]["user_id"]
+    wh_body = json.dumps(
+        {
+            "meta": {"event_name": "subscription_created", "custom_data": {"user_id": uid}},
+            "data": {"id": "sub_1", "attributes": {"customer_id": "cus_1", "status": "active"}},
+        }
+    ).encode("utf-8")
+    wh_sig = hmac.new(b"whsec_e2e", wh_body, hashlib.sha256).hexdigest()
+    assert (
+        client.post(
+            "/api/v1/webhooks/lemonsqueezy",
+            content=wh_body,
+            headers={"X-Signature": wh_sig},
+        ).status_code
+        == 200
+    )
+
+    assert client.post("/api/v1/auth/logout").status_code == 200
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+    deps.get_db_manager().dispose()
+    get_settings.cache_clear()
+    deps.get_db_manager.cache_clear()

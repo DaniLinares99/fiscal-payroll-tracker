@@ -1,0 +1,17 @@
+name: Keep-Alive Render Services
+
+on:
+  schedule:
+    # Ping every 12 minutes to prevent Render Free 15-min cold-start interstitial screen
+    - cron: "*/12 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    name: Wake healthchecks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping FiscalTracker App Healthcheck
+        run: |
+          curl -fsS --max-time 30 "https://app.fiscaltracker.es/_stcore/health" || true
+          curl -fsS --max-time 20 "https://fiscaltracker.es/" > /dev/null || true

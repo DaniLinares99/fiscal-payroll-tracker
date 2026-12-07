@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -180,6 +181,53 @@ def extract_company_name(text: str) -> str:
             if len(cleaned) >= 2:
                 return cleaned[:200]
     return "Empresa no especificada"
+
+
+def extract_company_cif(text: str) -> str:
+    """Extract Spanish employer CIF (e.g. B72739535) if present in payroll header."""
+    match = re.search(
+        r"\bC\.?I\.?F\.?\s*[:\-]?\s*([ABCDEFGHJKLMNPQRSUVW][0-9]{7}[0-9A-J])\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return match.group(1).upper() if match else ""
+
+
+def extract_flexible_and_variable_concepts(text: str) -> tuple[Decimal, list[dict[str, str]]]:
+    """Extract Art. 42 LIRPF exempt flexible benefits and on-call/overtime variable lines."""
+    exempt_total = Decimal("0.00")
+    variable_items: list[dict[str, str]] = []
+
+    exempt_re = re.compile(
+        r"(?:TARJETA\s+DE\s+COMIDA|TICKET\s+RESTAURANTE|VALE\s+COMIDA|"
+        r"CHEQUE\s+GUARDER[ÍI]A|SEGURO\s+M[ÉE]DICO(?!\s+REPERCUTIDO)|TRANSPORTE\s+P[ÚU]BLICO)",
+        flags=re.IGNORECASE,
+    )
+    variable_re = re.compile(
+        r"(?:ON[\s\-]?CALL|OVERTIME|GUARDIA|HORAS?\s+EXTRA|LOCALIZACI[ÓO]N|DISPONIBILIDAD)",
+        flags=re.IGNORECASE,
+    )
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        tokens = re.findall(_MONEY_TOKEN, line)
+        if not tokens:
+            continue
+        amount = abs(parse_spanish_amount(tokens[-1]))
+        if exempt_re.search(line):
+            exempt_total += amount
+        elif variable_re.search(line):
+            label = re.split(r"\s{2,}", line, maxsplit=1)[0].strip()
+            variable_items.append(
+                {
+                    "label": label[:80],
+                    "amount": f"{amount:.2f}",
+                }
+            )
+
+    return exempt_total.quantize(_TWO_PLACES, rounding=ROUND_HALF_UP), variable_items
 
 
 def extract_period(text: str) -> tuple[int, int, bool]:
@@ -380,8 +428,10 @@ def parse_payroll_text(
 
     detected_format = detect_payroll_format(text)
     company_name = extract_company_name(text)
+    company_cif = extract_company_cif(text)
     employee_nif = extract_employee_nif(text)
     month, year, is_extra_pay = extract_period(text)
+    flexible_exempt_amount, variable_items = extract_flexible_and_variable_concepts(text)
 
     gross_patterns = [
         rf"(?:A\.?\s*)?TOTAL\s+DEVENGADO\s*[:\-]?\s*({_MONEY_TOKEN})",
@@ -425,6 +475,7 @@ def parse_payroll_text(
 
     return ParsedPayroll(
         company_name=company_name,
+        company_cif=company_cif,
         employee_nif=employee_nif,
         year=year,
         month=month,
@@ -434,6 +485,8 @@ def parse_payroll_text(
         irpf_rate=irpf_rate,
         irpf_amount=irpf_amount,
         net_salary=net_salary,
+        flexible_exempt_amount=flexible_exempt_amount,
+        variable_concepts_json=json.dumps(variable_items, ensure_ascii=False),
         detected_format=detected_format,
         source_filename=source_filename,
         document_sha256=document_sha256,

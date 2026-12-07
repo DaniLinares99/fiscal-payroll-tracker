@@ -1,0 +1,1273 @@
+"""FastAPI production API & PWA host for FiscalTracker."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import json
+from collections.abc import Awaitable, Callable
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import select
+from webauthn import (
+    generate_authentication_options,
+    generate_registration_options,
+    options_to_json,
+    verify_authentication_response,
+    verify_registration_response,
+)
+from webauthn.helpers.structs import (
+    AuthenticatorSelectionCriteria,
+    ResidentKeyRequirement,
+    UserVerificationRequirement,
+)
+
+from src.api.deps import (
+    SESSION_COOKIE_NAME,
+    AuthContext,
+    get_admin_context,
+    get_admin_repo,
+    get_auth_context,
+    get_db_manager,
+    get_feature_gate,
+    get_oncall_repo,
+    get_payroll_repo,
+    get_pension_repo,
+    get_user_repo,
+)
+from src.billing import FeatureGate, verify_lemonsqueezy_signature
+from src.config import get_settings
+from src.database import (
+    AdminRepository,
+    DuplicateRecordError,
+    PayrollRepository,
+    UserRepository,
+)
+from src.engine import (
+    compare_new_job_offer,
+    compute_fiscal_summary,
+    simulate_what_if_scenario,
+)
+from src.mailer import EmailDeliveryError, EmailService
+from src.models import (
+    PayrollCreate,
+    PayrollRead,
+    PayrollUpdate,
+    UserProfileRead,
+    UserRegisterSchema,
+    WebAuthnCredential,
+)
+from src.oncall import (
+    CalloutCreateSchema,
+    CalloutReadSchema,
+    OnCallRepository,
+    RateConfigSchema,
+    ShiftCreateSchema,
+    ShiftReadSchema,
+    compute_monthly_oncall_audit,
+    parse_ics_shifts,
+)
+from src.parser import PayrollParseError, parse_payroll_pdf
+from src.pensions import (
+    PensionCreateSchema,
+    PensionReadSchema,
+    PensionRepository,
+    compute_pension_tax_summary,
+)
+from src.report import generate_annual_fiscal_report_pdf, generate_annual_fiscal_report_xlsx
+from src.security import (
+    AdminAccessError,
+    AuthenticationError,
+    EmailNotVerifiedError,
+    NIFMismatchError,
+    NIFValidationError,
+    RateLimitError,
+    SecurityError,
+    TenantAccessError,
+    create_mfa_challenge_token,
+    decode_mfa_challenge_token,
+    mask_nif,
+    validate_pdf_upload,
+    verify_document_nif_ownership,
+)
+
+_WEBAUTHN_CHALLENGES: dict[str, bytes] = {}
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+class TotpCodeRequest(BaseModel):
+    code: str = Field(min_length=4, max_length=32)
+
+
+class TotpLoginVerifyRequest(BaseModel):
+    mfa_token: str
+    code: str = Field(min_length=4, max_length=32)
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: str | None = None
+    nif: str | None = None
+    annual_payments: Literal[12, 14] | None = None
+    autonomous_region: str | None = None
+    is_beckham_regime: bool | None = None
+    dependents_count: int | None = Field(default=None, ge=0, le=10)
+
+
+class SimulateRequest(BaseModel):
+    year: int = Field(ge=2000, le=2100)
+    salary_change_pct: Decimal = Decimal("0.00")
+    extra_bonus_eur: Decimal = Decimal("0.00")
+    custom_irpf_rate_pct: Decimal | None = None
+
+
+class OfferCompareRequest(BaseModel):
+    current_annual_gross: Decimal = Field(gt=Decimal("0"))
+    offer_annual_gross: Decimal = Field(gt=Decimal("0"))
+
+
+class PasskeyRegisterVerifyRequest(BaseModel):
+    credential_json: dict[str, Any]
+    device_name: str = Field(default="Dispositivo", max_length=100)
+
+
+class PasskeyLoginOptionsRequest(BaseModel):
+    email: EmailStr
+
+
+class PasskeyLoginVerifyRequest(BaseModel):
+    email: EmailStr
+    credential_json: dict[str, Any]
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    cfg = get_settings()
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=cfg.cookie_secure and cfg.app_env == "production",
+        samesite="lax",
+        max_age=cfg.jwt_access_token_expire_minutes * 60,
+        path="/",
+    )
+
+
+def _user_agent_hash(request: Request) -> str:
+    ua = request.headers.get("user-agent", "")
+    return hashlib.sha256(ua.encode("utf-8")).hexdigest()
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="FiscalTracker API",
+        version="2.0.0",
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "https://fiscaltracker.es",
+            "https://www.fiscaltracker.es",
+            "https://app.fiscaltracker.es",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+            "http://localhost:5173",
+        ],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+    @app.middleware("http")
+    async def add_security_headers(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=63072000; includeSubDomains; preload"
+        )
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; "
+            "connect-src 'self' https://app.fiscaltracker.es https://api.fiscaltracker.es; "
+            "frame-ancestors 'none';"
+        )
+        return response
+
+    @app.get("/health")
+    @app.get("/_stcore/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "service": "fiscaltracker-api"}
+
+    # ==========================================================================
+    # Authentication, 2FA TOTP, Sessions & WebAuthn Passkeys
+    # ==========================================================================
+    @app.post("/api/v1/auth/register")
+    def register(
+        payload: UserRegisterSchema,
+        request: Request,
+        response: Response,
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, Any]:
+        try:
+            result = user_repo.register_user(payload)
+        except (NIFValidationError, DuplicateRecordError, SecurityError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        if result.requires_verification and result.verification_token:
+            with contextlib.suppress(EmailDeliveryError):
+                EmailService(settings=get_settings()).send_verification_email(
+                    recipient_email=str(result.profile.email),
+                    recipient_name=result.profile.full_name,
+                    verification_token=result.verification_token,
+                )
+            return {
+                "requires_verification": True,
+                "user": result.profile.model_dump(mode="json"),
+            }
+
+        token, _ = user_repo.issue_session(
+            result.profile, user_agent_hash=_user_agent_hash(request)
+        )
+        _set_session_cookie(response, token)
+        return {
+            "requires_verification": False,
+            "access_token": token,
+            "user": result.profile.model_dump(mode="json"),
+        }
+
+    @app.post("/api/v1/auth/login")
+    def login(
+        payload: LoginRequest,
+        request: Request,
+        response: Response,
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, Any]:
+        try:
+            profile, _ = user_repo.authenticate_user(
+                email=str(payload.email), password=payload.password
+            )
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
+        except EmailNotVerifiedError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+
+        if profile.totp_enabled:
+            mfa_token = create_mfa_challenge_token(
+                profile.user_id, str(profile.email), settings=get_settings()
+            )
+            return {"mfa_required": True, "mfa_token": mfa_token}
+
+        token, _ = user_repo.issue_session(profile, user_agent_hash=_user_agent_hash(request))
+        _set_session_cookie(response, token)
+        return {
+            "mfa_required": False,
+            "access_token": token,
+            "user": profile.model_dump(mode="json"),
+        }
+
+    @app.post("/api/v1/auth/2fa/verify-login")
+    def verify_2fa_login(
+        payload: TotpLoginVerifyRequest,
+        request: Request,
+        response: Response,
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, Any]:
+        try:
+            user_id, _ = decode_mfa_challenge_token(payload.mfa_token, settings=get_settings())
+            profile = user_repo.verify_totp_or_recovery(user_id, payload.code)
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+
+        token, _ = user_repo.issue_session(profile, user_agent_hash=_user_agent_hash(request))
+        _set_session_cookie(response, token)
+        return {"access_token": token, "user": profile.model_dump(mode="json")}
+
+    @app.post("/api/v1/auth/2fa/setup")
+    def setup_2fa(
+        ctx: AuthContext = Depends(get_auth_context),
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, str]:
+        secret, uri, qr_svg = user_repo.begin_totp_setup(ctx.user.user_id)
+        return {"secret": secret, "otpauth_uri": uri, "qr_svg": qr_svg}
+
+    @app.post("/api/v1/auth/2fa/confirm")
+    def confirm_2fa(
+        payload: TotpCodeRequest,
+        ctx: AuthContext = Depends(get_auth_context),
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, Any]:
+        try:
+            codes = user_repo.confirm_totp_setup(ctx.user.user_id, payload.code)
+            return {"enabled": True, "recovery_codes": codes}
+        except (AuthenticationError, SecurityError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.post("/api/v1/auth/2fa/disable")
+    def disable_2fa(
+        payload: TotpCodeRequest,
+        ctx: AuthContext = Depends(get_auth_context),
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, bool]:
+        try:
+            user_repo.disable_totp(ctx.user.user_id, payload.code)
+            return {"enabled": False}
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.post("/api/v1/auth/logout")
+    def logout(
+        response: Response,
+        ctx: AuthContext = Depends(get_auth_context),
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, bool]:
+        if ctx.jti is not None:
+            user_repo.revoke_session(ctx.user.user_id, ctx.jti)
+        response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+        return {"logged_out": True}
+
+    @app.post("/api/v1/auth/logout-all")
+    def logout_all(
+        response: Response,
+        ctx: AuthContext = Depends(get_auth_context),
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, int]:
+        count = user_repo.revoke_all_sessions(ctx.user.user_id)
+        response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+        return {"revoked_sessions": count}
+
+    @app.get("/api/v1/auth/me")
+    def get_me(ctx: AuthContext = Depends(get_auth_context)) -> dict[str, Any]:
+        return {"user": ctx.user.model_dump(mode="json")}
+
+    @app.patch("/api/v1/auth/profile")
+    def update_profile(
+        payload: ProfileUpdateRequest,
+        ctx: AuthContext = Depends(get_auth_context),
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, Any]:
+        try:
+            updated = user_repo.update_profile(
+                ctx.user.user_id,
+                full_name=payload.full_name,
+                nif=payload.nif,
+                annual_payments=payload.annual_payments,
+                autonomous_region=payload.autonomous_region,
+                is_beckham_regime=payload.is_beckham_regime,
+                dependents_count=payload.dependents_count,
+            )
+            return {"user": updated.model_dump(mode="json")}
+        except (NIFValidationError, DuplicateRecordError, SecurityError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.delete("/api/v1/auth/me")
+    def delete_own_account(
+        response: Response,
+        ctx: AuthContext = Depends(get_auth_context),
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, bool]:
+        user_repo.delete_own_account(ctx.user.user_id)
+        response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+        return {"deleted": True}
+
+    # ==========================================================================
+    # WebAuthn / Passkeys (FaceID / TouchID / Windows Hello)
+    # ==========================================================================
+    @app.post("/api/v1/auth/passkeys/register/options")
+    def passkey_register_options(ctx: AuthContext = Depends(get_auth_context)) -> JSONResponse:
+        cfg = get_settings()
+        options = generate_registration_options(
+            rp_id=cfg.webauthn_rp_id,
+            rp_name=cfg.webauthn_rp_name,
+            user_id=ctx.user.user_id.bytes,
+            user_name=str(ctx.user.email),
+            user_display_name=ctx.user.full_name,
+            authenticator_selection=AuthenticatorSelectionCriteria(
+                resident_key=ResidentKeyRequirement.PREFERRED,
+                user_verification=UserVerificationRequirement.PREFERRED,
+            ),
+        )
+        _WEBAUTHN_CHALLENGES[str(ctx.user.user_id)] = options.challenge
+        return JSONResponse(content=json.loads(options_to_json(options)))
+
+    @app.post("/api/v1/auth/passkeys/register/verify")
+    def passkey_register_verify(
+        payload: PasskeyRegisterVerifyRequest,
+        ctx: AuthContext = Depends(get_auth_context),
+    ) -> dict[str, bool]:
+        cfg = get_settings()
+        expected_challenge = _WEBAUTHN_CHALLENGES.pop(str(ctx.user.user_id), None)
+        if not expected_challenge:
+            raise HTTPException(status_code=400, detail="Desafío WebAuthn expirado.")
+        verified = verify_registration_response(
+            credential=payload.credential_json,
+            expected_challenge=expected_challenge,
+            expected_rp_id=cfg.webauthn_rp_id,
+            expected_origin=cfg.webauthn_origin,
+        )
+        db = get_db_manager()
+        with db.session(tenant_user_id=ctx.user.user_id) as session:
+            session.add(
+                WebAuthnCredential(
+                    user_id=ctx.user.user_id,
+                    credential_id=base64.urlsafe_b64encode(verified.credential_id).decode("ascii"),
+                    public_key=base64.urlsafe_b64encode(verified.credential_public_key).decode(
+                        "ascii"
+                    ),
+                    sign_count=verified.sign_count,
+                    device_name=payload.device_name[:100],
+                )
+            )
+        return {"registered": True}
+
+    @app.post("/api/v1/auth/passkeys/login/options")
+    def passkey_login_options(payload: PasskeyLoginOptionsRequest) -> JSONResponse:
+        cfg = get_settings()
+        options = generate_authentication_options(
+            rp_id=cfg.webauthn_rp_id,
+            user_verification=UserVerificationRequirement.PREFERRED,
+        )
+        _WEBAUTHN_CHALLENGES[str(payload.email).lower().strip()] = options.challenge
+        return JSONResponse(content=json.loads(options_to_json(options)))
+
+    @app.post("/api/v1/auth/passkeys/login/verify")
+    def passkey_login_verify(
+        payload: PasskeyLoginVerifyRequest,
+        request: Request,
+        response: Response,
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, Any]:
+        cfg = get_settings()
+        key = str(payload.email).lower().strip()
+        expected_challenge = _WEBAUTHN_CHALLENGES.pop(key, None)
+        if not expected_challenge:
+            raise HTTPException(status_code=400, detail="Desafío WebAuthn expirado.")
+
+        cred_id = str(payload.credential_json.get("id", ""))
+        db = get_db_manager()
+        with db.session() as session:
+            cred = session.scalar(
+                select(WebAuthnCredential).where(WebAuthnCredential.credential_id == cred_id)
+            )
+            if cred is None:
+                raise HTTPException(status_code=401, detail="Passkey no reconocida.")
+            verified = verify_authentication_response(
+                credential=payload.credential_json,
+                expected_challenge=expected_challenge,
+                expected_rp_id=cfg.webauthn_rp_id,
+                expected_origin=cfg.webauthn_origin,
+                credential_public_key=base64.urlsafe_b64decode(cred.public_key.encode("ascii")),
+                credential_current_sign_count=cred.sign_count,
+            )
+            cred.sign_count = verified.new_sign_count
+            cred.last_used_at = datetime.now(UTC)
+            user_id = cred.user_id
+
+        profile = user_repo.get_by_id(user_id)
+        if profile is None:
+            raise HTTPException(status_code=401, detail="Cuenta no encontrada.")
+        token, _ = user_repo.issue_session(profile, user_agent_hash=_user_agent_hash(request))
+        _set_session_cookie(response, token)
+        return {"access_token": token, "user": profile.model_dump(mode="json")}
+
+    # ==========================================================================
+    # Demo 2.0 Sandbox (Read-Only, In-Memory, Zero DB Writes)
+    # ==========================================================================
+    @app.get("/api/v1/demo")
+    def demo_sandbox(year: int = Query(default=2026, ge=2020, le=2100)) -> dict[str, Any]:
+        demo_uid = UUID("00000000-0000-4000-8000-00000000de00")
+        now = datetime.now(UTC)
+        profile = UserProfileRead(
+            user_id=demo_uid,
+            email="demo@fiscaltracker.es",
+            full_name="Alex Martín (Demo)",
+            nif="12345678Z",
+            role="user",
+            is_email_verified=True,
+            email_verified_at=now,
+            annual_payments=12,
+            autonomous_region="Madrid",
+            is_beckham_regime=False,
+            dependents_count=0,
+            created_at=now,
+        )
+        rows = [
+            (
+                1,
+                "Iberia Cloud Systems S.L.",
+                "B87654321",
+                "3800.00",
+                "245.10",
+                "21.00",
+                "798.00",
+                "2756.90",
+                "102.67",
+                "[]",
+            ),
+            (
+                2,
+                "Iberia Cloud Systems S.L.",
+                "B87654321",
+                "3800.00",
+                "245.10",
+                "21.00",
+                "798.00",
+                "2756.90",
+                "102.67",
+                "[]",
+            ),
+            (
+                3,
+                "Iberia Cloud Systems S.L.",
+                "B87654321",
+                "3800.00",
+                "245.10",
+                "21.00",
+                "798.00",
+                "2756.90",
+                "102.67",
+                "[]",
+            ),
+            (
+                4,
+                "Iberia Cloud Systems S.L.",
+                "B87654321",
+                "4200.00",
+                "270.90",
+                "21.50",
+                "903.00",
+                "3026.10",
+                "102.67",
+                "[]",
+            ),
+            (
+                5,
+                "EuroFinTech Madrid S.A.",
+                "A99887766",
+                "4600.00",
+                "296.70",
+                "16.00",
+                "736.00",
+                "3567.30",
+                "140.00",
+                "[]",
+            ),
+            (
+                6,
+                "EuroFinTech Madrid S.A.",
+                "A99887766",
+                "4600.00",
+                "296.70",
+                "16.00",
+                "736.00",
+                "3567.30",
+                "140.00",
+                "[]",
+            ),
+            (
+                7,
+                "EuroFinTech Madrid S.A.",
+                "A99887766",
+                "4600.00",
+                "296.70",
+                "16.00",
+                "736.00",
+                "3567.30",
+                "140.00",
+                "[]",
+            ),
+            (
+                8,
+                "EuroFinTech Madrid S.A.",
+                "A99887766",
+                "4840.00",
+                "312.18",
+                "16.00",
+                "774.40",
+                "3753.42",
+                "140.00",
+                json.dumps([{"label": "ON CALL WEEKEND", "amount": "240.00"}]),
+            ),
+        ]
+        payrolls = [
+            PayrollRead(
+                id=uuid4(),
+                user_id=demo_uid,
+                company_name=comp,
+                company_cif=cif,
+                employee_nif=profile.nif,
+                year=year,
+                month=m,
+                is_extra_pay=False,
+                gross_salary=Decimal(g),
+                ss_contribution=Decimal(ss),
+                irpf_rate=Decimal(rate),
+                irpf_amount=Decimal(irpf),
+                net_salary=Decimal(net),
+                flexible_exempt_amount=Decimal(flex),
+                variable_concepts_json=var_json,
+                source_filename=f"demo_{m:02d}_{year}.pdf",
+                document_sha256="0" * 64,
+                created_at=now,
+            )
+            for m, comp, cif, g, ss, rate, irpf, net, flex, var_json in rows
+        ]
+        demo_pensions = [
+            PensionReadSchema(
+                id=uuid4(),
+                user_id=demo_uid,
+                fiscal_year=year,
+                contribution_date=date(year, 6, 15),
+                plan_type="individual",
+                amount=Decimal("900.00"),
+                provider_name="Indexa Capital EPSV/PP",
+                notes="Aportación periódica",
+            )
+        ]
+        demo_shifts = [
+            ShiftReadSchema(
+                id=uuid4(),
+                user_id=demo_uid,
+                starts_at=datetime(year, 8, 7, 18, 0, tzinfo=UTC),
+                ends_at=datetime(year, 8, 10, 8, 0, tzinfo=UTC),
+                shift_type="standby",
+                source="ics_import",
+                external_uid="demo-shift-1",
+                notes="Guardia Fin de Semana SRE",
+            )
+        ]
+        demo_callouts = [
+            CalloutReadSchema(
+                id=uuid4(),
+                user_id=demo_uid,
+                shift_id=demo_shifts[0].id,
+                starts_at=datetime(year, 8, 9, 2, 0, tzinfo=UTC),
+                ends_at=datetime(year, 8, 9, 6, 0, tzinfo=UTC),
+                is_billable_overtime=True,
+                resolution_notes="Caída gateway pagos",
+            )
+        ]
+        cfg = RateConfigSchema(base_annual_salary=Decimal("55200.00"))
+        oncall_audit = compute_monthly_oncall_audit(
+            year=year,
+            month=8,
+            config=cfg,
+            shifts=demo_shifts,
+            callouts=demo_callouts,
+            payrolls=payrolls,
+            autonomous_region=profile.autonomous_region,
+        )
+        base_summary = compute_fiscal_summary(
+            payrolls,
+            year=year,
+            annual_payments=profile.annual_payments,
+            autonomous_region=profile.autonomous_region,
+        )
+        pension_summary = compute_pension_tax_summary(
+            fiscal_year=year,
+            contributions=demo_pensions,
+            projected_annual_gross=base_summary.projected_annual_gross,
+            projected_annual_ss=base_summary.projected_annual_ss,
+            autonomous_region=profile.autonomous_region,
+        )
+        summary = compute_fiscal_summary(
+            payrolls,
+            year=year,
+            annual_payments=profile.annual_payments,
+            autonomous_region=profile.autonomous_region,
+            pension_deduction=pension_summary.deductible_amount,
+        )
+        return {
+            "user": profile.model_dump(mode="json"),
+            "payrolls": [p.model_dump(mode="json") for p in payrolls],
+            "summary": summary.model_dump(mode="json"),
+            "pension_summary": {
+                "fiscal_year": pension_summary.fiscal_year,
+                "individual_contributed": str(pension_summary.individual_contributed),
+                "employer_contributed": str(pension_summary.employer_contributed),
+                "deductible_amount": str(pension_summary.deductible_amount),
+                "remaining_individual_margin": str(pension_summary.remaining_individual_margin),
+                "estimated_tax_savings_eur": str(pension_summary.estimated_tax_savings_eur),
+            },
+            "oncall_audit": {
+                "year": oncall_audit.year,
+                "month": oncall_audit.month,
+                "standby_days": oncall_audit.standby_days,
+                "overtime_hours": str(oncall_audit.overtime_hours),
+                "theoretical_total_eur": str(oncall_audit.theoretical_total_eur),
+                "payroll_paid_eur": str(oncall_audit.payroll_paid_eur),
+                "discrepancy_eur": str(oncall_audit.discrepancy_eur),
+                "status": oncall_audit.status,
+                "hr_claim_draft": oncall_audit.hr_claim_draft,
+            },
+        }
+
+    # ==========================================================================
+    # Payrolls (CRUD + Bulk PDF Upload)
+    # ==========================================================================
+    @app.get("/api/v1/payrolls")
+    def list_payrolls(
+        year: int | None = None,
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+    ) -> dict[str, Any]:
+        items = payroll_repo.list_for_user(ctx.user.user_id, year=year)
+        return {"items": [p.model_dump(mode="json") for p in items]}
+
+    @app.post("/api/v1/payrolls")
+    def create_payroll(
+        payload: PayrollCreate,
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+    ) -> dict[str, Any]:
+        try:
+            created = payroll_repo.create_for_user(
+                user_id=ctx.user.user_id,
+                authenticated_user_nif=ctx.user.nif,
+                payload=payload,
+            )
+            return {"item": created.model_dump(mode="json")}
+        except (DuplicateRecordError, NIFMismatchError, SecurityError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.patch("/api/v1/payrolls/{payroll_id}")
+    def update_payroll(
+        payroll_id: UUID,
+        payload: PayrollUpdate,
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+    ) -> dict[str, Any]:
+        try:
+            updated = payroll_repo.update_for_user(
+                user_id=ctx.user.user_id,
+                payroll_id=payroll_id,
+                payload=payload,
+            )
+            return {"item": updated.model_dump(mode="json")}
+        except (DuplicateRecordError, TenantAccessError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.delete("/api/v1/payrolls/{payroll_id}")
+    def delete_payroll(
+        payroll_id: UUID,
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+    ) -> dict[str, bool]:
+        try:
+            payroll_repo.delete_for_user(ctx.user.user_id, payroll_id)
+            return {"deleted": True}
+        except TenantAccessError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @app.post("/api/v1/payrolls/upload")
+    async def upload_payroll_pdfs(
+        files: list[UploadFile] = File(...),
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+    ) -> dict[str, Any]:
+        results: list[dict[str, Any]] = []
+        for upload in files:
+            raw = await upload.read()
+            fname = upload.filename or "nomina.pdf"
+            try:
+                validate_pdf_upload(raw, max_bytes=ctx.settings.max_upload_size_bytes)
+                parsed = parse_payroll_pdf(raw, filename=fname)
+                verified_nif = verify_document_nif_ownership(
+                    authenticated_user_nif=ctx.user.nif,
+                    extracted_document_nif=parsed.employee_nif,
+                )
+                saved = payroll_repo.create_for_user(
+                    user_id=ctx.user.user_id,
+                    authenticated_user_nif=ctx.user.nif,
+                    payload=PayrollCreate(
+                        company_name=parsed.company_name,
+                        company_cif=parsed.company_cif,
+                        employee_nif=verified_nif,
+                        year=parsed.year,
+                        month=parsed.month,
+                        is_extra_pay=parsed.is_extra_pay,
+                        gross_salary=parsed.gross_salary,
+                        ss_contribution=parsed.ss_contribution,
+                        irpf_rate=parsed.irpf_rate,
+                        irpf_amount=parsed.irpf_amount,
+                        net_salary=parsed.net_salary,
+                        flexible_exempt_amount=parsed.flexible_exempt_amount,
+                        variable_concepts_json=parsed.variable_concepts_json,
+                        source_filename=parsed.source_filename,
+                        document_sha256=parsed.document_sha256,
+                    ),
+                )
+                results.append({"file": fname, "status": "saved", "id": str(saved.id)})
+            except (
+                PayrollParseError,
+                NIFMismatchError,
+                DuplicateRecordError,
+                SecurityError,
+            ) as exc:
+                results.append({"file": fname, "status": "error", "detail": str(exc)})
+        return {"results": results}
+
+    # ==========================================================================
+    # Fiscal Engine, Simulation, Offer Comparator & Reports (PDF / XLSX / JSON)
+    # ==========================================================================
+    def _build_year_summary(
+        ctx: AuthContext,
+        year: int,
+        payroll_repo: PayrollRepository,
+        pension_repo: PensionRepository,
+    ) -> tuple[Any, list[PayrollRead], list[PensionReadSchema], Any]:
+        payrolls = payroll_repo.list_for_user(ctx.user.user_id, year=year)
+        pensions = pension_repo.list_for_user(ctx.user.user_id, fiscal_year=year)
+        pre_summary = compute_fiscal_summary(
+            payrolls,
+            year=year,
+            annual_payments=ctx.user.annual_payments,
+            autonomous_region=ctx.user.autonomous_region,
+            is_beckham_regime=ctx.user.is_beckham_regime,
+            dependents_count=ctx.user.dependents_count,
+        )
+        pen_summary = compute_pension_tax_summary(
+            fiscal_year=year,
+            contributions=pensions,
+            projected_annual_gross=pre_summary.projected_annual_gross,
+            projected_annual_ss=pre_summary.projected_annual_ss,
+            autonomous_region=ctx.user.autonomous_region,
+            is_beckham_regime=ctx.user.is_beckham_regime,
+            dependents_count=ctx.user.dependents_count,
+        )
+        summary = compute_fiscal_summary(
+            payrolls,
+            year=year,
+            annual_payments=ctx.user.annual_payments,
+            autonomous_region=ctx.user.autonomous_region,
+            is_beckham_regime=ctx.user.is_beckham_regime,
+            dependents_count=ctx.user.dependents_count,
+            pension_deduction=pen_summary.deductible_amount,
+        )
+        return summary, payrolls, pensions, pen_summary
+
+    @app.get("/api/v1/fiscal/summary")
+    def fiscal_summary(
+        year: int = Query(default=2026, ge=2000, le=2100),
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+    ) -> dict[str, Any]:
+        summary, _, _, pen_summary = _build_year_summary(ctx, year, payroll_repo, pension_repo)
+        all_payrolls = payroll_repo.list_for_user(ctx.user.user_id)
+        yearly: dict[int, dict[str, Decimal]] = {}
+        for p in all_payrolls:
+            b = yearly.setdefault(
+                p.year, {"gross": Decimal("0"), "net": Decimal("0"), "irpf": Decimal("0")}
+            )
+            b["gross"] += p.gross_salary
+            b["net"] += p.net_salary
+            b["irpf"] += p.irpf_amount
+
+        return {
+            "summary": summary.model_dump(mode="json"),
+            "pension_summary": {
+                "total_contributed": str(pen_summary.total_contributed),
+                "deductible_amount": str(pen_summary.deductible_amount),
+                "remaining_individual_margin": str(pen_summary.remaining_individual_margin),
+                "estimated_tax_savings_eur": str(pen_summary.estimated_tax_savings_eur),
+                "beckham_warning": pen_summary.beckham_warning,
+            },
+            "yearly_history": [
+                {
+                    "year": yr,
+                    "gross": f"{vals['gross']:.2f}",
+                    "net": f"{vals['net']:.2f}",
+                    "irpf": f"{vals['irpf']:.2f}",
+                }
+                for yr, vals in sorted(yearly.items())
+            ],
+        }
+
+    @app.post("/api/v1/fiscal/simulate")
+    def fiscal_simulate(
+        payload: SimulateRequest,
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+    ) -> dict[str, Any]:
+        summary, _, _, _ = _build_year_summary(ctx, payload.year, payroll_repo, pension_repo)
+        res = simulate_what_if_scenario(
+            summary,
+            salary_change_pct=payload.salary_change_pct,
+            extra_bonus_eur=payload.extra_bonus_eur,
+            custom_irpf_rate_pct=payload.custom_irpf_rate_pct,
+        )
+        return {"simulation": res.model_dump(mode="json")}
+
+    @app.post("/api/v1/fiscal/compare-offer")
+    def compare_offer(
+        payload: OfferCompareRequest,
+        ctx: AuthContext = Depends(get_auth_context),
+    ) -> dict[str, Any]:
+        return {
+            "comparison": compare_new_job_offer(
+                current_annual_gross=payload.current_annual_gross,
+                offer_annual_gross=payload.offer_annual_gross,
+                annual_payments=ctx.user.annual_payments,
+                autonomous_region=ctx.user.autonomous_region,
+                is_beckham_regime=ctx.user.is_beckham_regime,
+                dependents_count=ctx.user.dependents_count,
+            )
+        }
+
+    @app.get("/api/v1/fiscal/report.pdf")
+    def download_pdf_report(
+        year: int = Query(default=2026, ge=2000, le=2100),
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+    ) -> Response:
+        summary, payrolls, _, _ = _build_year_summary(ctx, year, payroll_repo, pension_repo)
+        pdf_bytes = generate_annual_fiscal_report_pdf(ctx.user, summary, payrolls)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="renta_{year}_{mask_nif(ctx.user.nif)}.pdf"'
+                )
+            },
+        )
+
+    @app.get("/api/v1/fiscal/report.xlsx")
+    def download_xlsx_report(
+        year: int = Query(default=2026, ge=2000, le=2100),
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+    ) -> Response:
+        summary, payrolls, pensions, _ = _build_year_summary(ctx, year, payroll_repo, pension_repo)
+        xlsx_bytes = generate_annual_fiscal_report_xlsx(ctx.user, summary, payrolls, pensions)
+        return Response(
+            content=xlsx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="renta_{year}_{mask_nif(ctx.user.nif)}.xlsx"'
+                )
+            },
+        )
+
+    @app.get("/api/v1/fiscal/export.json")
+    def export_gdpr_json(
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+    ) -> Response:
+        payrolls = payroll_repo.list_for_user(ctx.user.user_id)
+        pensions = pension_repo.list_for_user(ctx.user.user_id)
+        bundle = {
+            "exported_at_utc": datetime.now(UTC).isoformat(),
+            "profile": ctx.user.model_dump(mode="json"),
+            "payrolls": [p.model_dump(mode="json") for p in payrolls],
+            "pensions": [c.model_dump(mode="json") for c in pensions],
+        }
+        return Response(
+            content=json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8"),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="rgpd_art20_{mask_nif(ctx.user.nif)}.json"'
+                )
+            },
+        )
+
+    # ==========================================================================
+    # On-Call & Overtime Auditor + .ics Sync + Monthly Reconciliation
+    # ==========================================================================
+    @app.get("/api/v1/oncall/config")
+    def get_oncall_config(
+        ctx: AuthContext = Depends(get_auth_context),
+        oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+    ) -> dict[str, Any]:
+        return {
+            "config": oncall_repo.get_or_default_config(ctx.user.user_id).model_dump(mode="json")
+        }
+
+    @app.put("/api/v1/oncall/config")
+    def save_oncall_config(
+        payload: RateConfigSchema,
+        ctx: AuthContext = Depends(get_auth_context),
+        oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+    ) -> dict[str, Any]:
+        saved = oncall_repo.save_config(ctx.user.user_id, payload)
+        return {"config": saved.model_dump(mode="json")}
+
+    @app.get("/api/v1/oncall/shifts")
+    def list_oncall_shifts(
+        ctx: AuthContext = Depends(get_auth_context),
+        oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+    ) -> dict[str, Any]:
+        return {
+            "shifts": [
+                s.model_dump(mode="json") for s in oncall_repo.list_shifts(ctx.user.user_id)
+            ],
+            "callouts": [
+                c.model_dump(mode="json") for c in oncall_repo.list_callouts(ctx.user.user_id)
+            ],
+        }
+
+    @app.post("/api/v1/oncall/shifts")
+    def create_oncall_shift(
+        payload: ShiftCreateSchema,
+        ctx: AuthContext = Depends(get_auth_context),
+        oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+    ) -> dict[str, Any]:
+        created = oncall_repo.create_shift(ctx.user.user_id, payload)
+        return {"shift": created.model_dump(mode="json")}
+
+    @app.delete("/api/v1/oncall/shifts/{shift_id}")
+    def delete_oncall_shift(
+        shift_id: UUID,
+        ctx: AuthContext = Depends(get_auth_context),
+        oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+    ) -> dict[str, bool]:
+        try:
+            oncall_repo.delete_shift(ctx.user.user_id, shift_id)
+            return {"deleted": True}
+        except TenantAccessError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/v1/oncall/import-ics")
+    async def import_oncall_ics(
+        file: UploadFile = File(...),
+        keyword_filter: str = Form(default=""),
+        ctx: AuthContext = Depends(get_auth_context),
+        oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+    ) -> dict[str, Any]:
+        raw = await file.read()
+        if len(raw) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Archivo .ics demasiado grande (máx 5 MB).")
+        parsed_shifts = parse_ics_shifts(raw, keyword_filter=keyword_filter)
+        created = [oncall_repo.create_shift(ctx.user.user_id, s) for s in parsed_shifts]
+        return {
+            "imported_count": len(created),
+            "shifts": [s.model_dump(mode="json") for s in created],
+        }
+
+    @app.post("/api/v1/oncall/callouts")
+    def create_oncall_callout(
+        payload: CalloutCreateSchema,
+        ctx: AuthContext = Depends(get_auth_context),
+        oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+    ) -> dict[str, Any]:
+        created = oncall_repo.create_callout(ctx.user.user_id, payload)
+        return {"callout": created.model_dump(mode="json")}
+
+    @app.delete("/api/v1/oncall/callouts/{callout_id}")
+    def delete_oncall_callout(
+        callout_id: UUID,
+        ctx: AuthContext = Depends(get_auth_context),
+        oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+    ) -> dict[str, bool]:
+        try:
+            oncall_repo.delete_callout(ctx.user.user_id, callout_id)
+            return {"deleted": True}
+        except TenantAccessError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/v1/oncall/audit")
+    def audit_oncall_month(
+        year: int = Query(default=2026, ge=2000, le=2100),
+        month: int = Query(default=11, ge=1, le=12),
+        ctx: AuthContext = Depends(get_auth_context),
+        oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+    ) -> dict[str, Any]:
+        cfg = oncall_repo.get_or_default_config(ctx.user.user_id)
+        shifts = oncall_repo.list_shifts(ctx.user.user_id)
+        callouts = oncall_repo.list_callouts(ctx.user.user_id)
+        payrolls = payroll_repo.list_for_user(ctx.user.user_id)
+        audit = compute_monthly_oncall_audit(
+            year=year,
+            month=month,
+            config=cfg,
+            shifts=shifts,
+            callouts=callouts,
+            payrolls=payrolls,
+            autonomous_region=ctx.user.autonomous_region,
+        )
+        return {
+            "audit": {
+                "year": audit.year,
+                "month": audit.month,
+                "standby_days": audit.standby_days,
+                "overtime_hours": str(audit.overtime_hours),
+                "theoretical_standby_eur": str(audit.theoretical_standby_eur),
+                "theoretical_overtime_eur": str(audit.theoretical_overtime_eur),
+                "theoretical_total_eur": str(audit.theoretical_total_eur),
+                "payroll_paid_eur": str(audit.payroll_paid_eur),
+                "discrepancy_eur": str(audit.discrepancy_eur),
+                "status": audit.status,
+                "hr_claim_draft": audit.hr_claim_draft,
+            }
+        }
+
+    # ==========================================================================
+    # Pension Contributions
+    # ==========================================================================
+    @app.get("/api/v1/pensions")
+    def list_pensions(
+        year: int | None = None,
+        ctx: AuthContext = Depends(get_auth_context),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+    ) -> dict[str, Any]:
+        rows = pension_repo.list_for_user(ctx.user.user_id, fiscal_year=year)
+        return {"items": [r.model_dump(mode="json") for r in rows]}
+
+    @app.post("/api/v1/pensions")
+    def create_pension(
+        payload: PensionCreateSchema,
+        ctx: AuthContext = Depends(get_auth_context),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+    ) -> dict[str, Any]:
+        created = pension_repo.create(ctx.user.user_id, payload)
+        return {"item": created.model_dump(mode="json")}
+
+    @app.delete("/api/v1/pensions/{contribution_id}")
+    def delete_pension(
+        contribution_id: UUID,
+        ctx: AuthContext = Depends(get_auth_context),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+    ) -> dict[str, bool]:
+        try:
+            pension_repo.delete(ctx.user.user_id, contribution_id)
+            return {"deleted": True}
+        except TenantAccessError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ==========================================================================
+    # RGPD-Minimized Admin Panel
+    # ==========================================================================
+    @app.get("/api/v1/admin/overview")
+    def admin_overview(
+        ctx: AuthContext = Depends(get_admin_context),
+        admin_repo: AdminRepository = Depends(get_admin_repo),
+    ) -> dict[str, Any]:
+        try:
+            metrics = admin_repo.get_platform_metrics(ctx.user.user_id)
+            users = admin_repo.list_users_minimized(ctx.user.user_id)
+            logs = admin_repo.list_audit_logs(ctx.user.user_id, limit=50)
+            return {
+                "metrics": metrics.model_dump(mode="json"),
+                "users": [u.model_dump(mode="json") for u in users],
+                "audit_logs": [entry.model_dump(mode="json") for entry in logs],
+            }
+        except AdminAccessError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @app.delete("/api/v1/admin/users/{target_user_id}")
+    def admin_delete_user(
+        target_user_id: UUID,
+        ctx: AuthContext = Depends(get_admin_context),
+        admin_repo: AdminRepository = Depends(get_admin_repo),
+    ) -> dict[str, bool]:
+        try:
+            admin_repo.delete_user_account(ctx.user.user_id, target_user_id)
+            return {"deleted": True}
+        except (AdminAccessError, TenantAccessError, SecurityError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ==========================================================================
+    # Billing / Monetization Prep (Inactive while BILLING_ENABLED=false)
+    # ==========================================================================
+    @app.get("/api/v1/billing/status")
+    def billing_status(
+        ctx: AuthContext = Depends(get_auth_context),
+        gate: FeatureGate = Depends(get_feature_gate),
+    ) -> dict[str, Any]:
+        sub = gate.get_subscription(ctx.user.user_id)
+        return {
+            "billing_enabled": ctx.settings.billing_enabled,
+            "subscription": sub.model_dump(mode="json"),
+        }
+
+    @app.post("/api/v1/webhooks/lemonsqueezy")
+    async def lemonsqueezy_webhook(
+        request: Request,
+        x_signature: str = Header(default=""),
+        gate: FeatureGate = Depends(get_feature_gate),
+    ) -> dict[str, str]:
+        cfg = get_settings()
+        raw_body = await request.body()
+        if not verify_lemonsqueezy_signature(
+            raw_body, x_signature, cfg.lemonsqueezy_webhook_secret
+        ):
+            raise HTTPException(status_code=401, detail="Firma de webhook inválida.")
+        body = json.loads(raw_body.decode("utf-8"))
+        meta = body.get("meta", {})
+        custom_data = meta.get("custom_data", {})
+        raw_uid = custom_data.get("user_id")
+        if raw_uid:
+            attrs = body.get("data", {}).get("attributes", {})
+            event_name = str(meta.get("event_name", ""))
+            tier: Literal["free", "pro"] = (
+                "free" if "cancelled" in event_name or "expired" in event_name else "pro"
+            )
+            gate.upsert_from_webhook(
+                user_id=UUID(str(raw_uid)),
+                plan_tier=tier,
+                external_customer_id=str(attrs.get("customer_id", "")),
+                external_subscription_id=str(body.get("data", {}).get("id", "")),
+                status=str(attrs.get("status", "active")),
+            )
+        return {"status": "received"}
+
+    # Mount zero-build PWA frontend if present
+    pwa_dir = Path(__file__).resolve().parent.parent.parent / "pwa"
+    if pwa_dir.is_dir():
+
+        @app.get("/")
+        def serve_pwa_root() -> FileResponse:
+            return FileResponse(pwa_dir / "index.html")
+
+        app.mount("/", StaticFiles(directory=str(pwa_dir), html=True), name="pwa")
+
+    return app
+
+
+app = create_app()
