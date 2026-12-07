@@ -31,11 +31,7 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH" \
-    PYTHONPATH="/app" \
-    STREAMLIT_SERVER_PORT=8501 \
-    STREAMLIT_SERVER_ADDRESS=0.0.0.0 \
-    STREAMLIT_SERVER_HEADLESS=true \
-    STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+    PYTHONPATH="/app"
 
 WORKDIR /app
 
@@ -48,7 +44,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --uid 10001 --gid appgroup --shell /usr/sbin/nologin --create-home appuser
 
 COPY --from=builder /opt/venv /opt/venv
-COPY --chown=appuser:appgroup .streamlit/ ./.streamlit/
 COPY --chown=appuser:appgroup src/ ./src/
 COPY --chown=appuser:appgroup pwa/ ./pwa/
 COPY --chown=appuser:appgroup migrations/ ./migrations/
@@ -56,9 +51,9 @@ COPY --chown=appuser:appgroup pyproject.toml ./
 
 USER appuser
 
-EXPOSE 8501
+EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD sh -c 'curl --fail "http://localhost:${PORT:-8501}/_stcore/health" || exit 1'
+    CMD sh -c 'curl --fail "http://localhost:${PORT:-8000}/health" || exit 1'
 
-CMD ["sh", "-c", "exec uvicorn src.api.main:app --host 0.0.0.0 --port ${PORT:-8501} --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["sh", "-c", "exec uvicorn src.api.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]
