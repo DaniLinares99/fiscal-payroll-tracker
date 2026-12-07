@@ -718,7 +718,7 @@ def test_oncall_hourly_by_day_mode_and_split_overtime_multipliers() -> None:
         year=2026, month=12, config=cfg, shifts=[week_shift], callouts=[], payrolls=[]
     )
     assert week_audit.standby_days == 7
-    assert week_audit.standby_hours == Decimal("167.98")
+    assert week_audit.standby_hours == Decimal("168.00")
 
 
 def test_change_password_ics_export_and_spa_refresh(

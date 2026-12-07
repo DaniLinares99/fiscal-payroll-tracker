@@ -190,6 +190,16 @@ def _to_madrid(dt: datetime) -> datetime:
     return dt.astimezone(MADRID_TZ)
 
 
+def _snap_near_whole_hour(hours: Decimal, *, tolerance_minutes: int = 5) -> Decimal:
+    """Snap durations within `tolerance_minutes` below the next whole hour up to that hour."""
+    if hours <= Decimal("0"):
+        return hours
+    next_whole = Decimal(math.ceil(hours))
+    if (next_whole - hours) <= (Decimal(tolerance_minutes) / Decimal("60")):
+        return next_whole
+    return hours
+
+
 def _split_interval_by_day(starts_at: datetime, ends_at: datetime) -> list[tuple[date, Decimal]]:
     """Split a datetime interval across midnight boundaries into (local_date, hours)."""
     cur = _to_madrid(starts_at)
@@ -201,7 +211,7 @@ def _split_interval_by_day(starts_at: datetime, ends_at: datetime) -> list[tuple
     while cur < end:
         next_midnight = datetime.combine(cur.date() + timedelta(days=1), time.min, tzinfo=MADRID_TZ)
         segment_end = min(end, next_midnight)
-        hours = Decimal(str((segment_end - cur).total_seconds() / 3600.0))
+        hours = _snap_near_whole_hour(Decimal(str((segment_end - cur).total_seconds() / 3600.0)))
         if hours > Decimal("0"):
             slices.append((cur.date(), hours))
         cur = segment_end
