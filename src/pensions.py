@@ -171,6 +171,23 @@ class PensionRepository:
             rows = session.scalars(stmt).all()
             return [PensionReadSchema.model_validate(r) for r in rows]
 
+    def update(
+        self, user_id: UUID, contribution_id: UUID, payload: PensionCreateSchema
+    ) -> PensionReadSchema:
+        with self._db.session(tenant_user_id=user_id) as session:
+            row = session.scalar(
+                select(PensionContribution).where(
+                    PensionContribution.id == contribution_id,
+                    PensionContribution.user_id == user_id,
+                )
+            )
+            if row is None:
+                raise TenantAccessError("Aportación no encontrada.")
+            for field, value in payload.model_dump().items():
+                setattr(row, field, value)
+            session.flush()
+            return PensionReadSchema.model_validate(row)
+
     def delete(self, user_id: UUID, contribution_id: UUID) -> None:
         with self._db.session(tenant_user_id=user_id) as session:
             row = session.scalar(

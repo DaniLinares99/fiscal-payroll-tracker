@@ -1168,6 +1168,19 @@ def create_app() -> FastAPI:
         created = pension_repo.create(ctx.user.user_id, payload)
         return {"item": created.model_dump(mode="json")}
 
+    @app.put("/api/v1/pensions/{contribution_id}")
+    def update_pension(
+        contribution_id: UUID,
+        payload: PensionCreateSchema,
+        ctx: AuthContext = Depends(get_auth_context),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+    ) -> dict[str, Any]:
+        try:
+            updated = pension_repo.update(ctx.user.user_id, contribution_id, payload)
+        except TenantAccessError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"item": updated.model_dump(mode="json")}
+
     @app.delete("/api/v1/pensions/{contribution_id}")
     def delete_pension(
         contribution_id: UUID,

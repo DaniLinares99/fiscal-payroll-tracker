@@ -17,6 +17,7 @@ const state = {
   oncallAudit: null,
   yearlyHistory: [],
   adminData: null,
+  editingPension: null,
   mfaToken: null,
   authTab: "login",
   msg: null,
@@ -415,14 +416,27 @@ function renderApp() {
       <div class="panel">
         <h3>🏦 ${es ? "Plan de Pensiones" : "Pension Plan"} (${state.year})</h3>
         ${pen ? `<p style="margin-bottom:0.8rem;">Aportado: <strong class="sensitive">${eur(pen.total_contributed || pen.individual_contributed)}</strong> · Ahorro fiscal IRPF estimado: <strong class="sensitive">${eur(pen.estimated_tax_savings_eur)}</strong></p>` : ""}
-        ${!state.isDemo ? `
+        ${!state.isDemo ? (() => {
+          const ed = state.editingPension;
+          const today = new Date().toISOString().slice(0, 10);
+          return `
+          ${ed ? `<div class="alert alert-warn" style="margin-bottom:0.8rem;">✏️ ${es ? "Editando aportación" : "Editing contribution"} · <a href="#" id="pen-cancel-edit" style="color:var(--emerald-bright);">${es ? "Cancelar" : "Cancel"}</a></div>` : ""}
           <form id="pen-form" class="field-row">
-            <div class="field"><label>Importe (€)</label><input id="pen-amt" type="number" step="0.01" min="1" required/></div>
-            <div class="field"><label>Entidad</label><input id="pen-prov" placeholder="Indexa / MyInvestor"/></div>
-            <button class="btn btn-primary btn-sm" type="submit">➕ Registrar aportación</button>
-          </form>
-        ` : ""}
+            <div class="field"><label>${es ? "Importe (€)" : "Amount (€)"}</label><input id="pen-amt" type="number" step="0.01" min="0.01" required value="${ed ? ed.amount : ""}"/></div>
+            <div class="field"><label>${es ? "Fecha" : "Date"}</label><input id="pen-date" type="date" required value="${ed ? ed.contribution_date : today}"/></div>
+            <div class="field"><label>${es ? "Tipo" : "Type"}</label><select id="pen-type" class="year-select" style="margin-top:0;"><option value="individual" ${ed && ed.plan_type === "individual" || !ed ? "selected" : ""}>${es ? "Individual" : "Individual"}</option><option value="employer_promoted" ${ed && ed.plan_type === "employer_promoted" ? "selected" : ""}>${es ? "Promovido por empresa" : "Employer-promoted"}</option></select></div>
+            <div class="field"><label>${es ? "Entidad" : "Provider"}</label><input id="pen-prov" placeholder="Indexa / MyInvestor" value="${ed ? ed.provider_name : ""}"/></div>
+            <button class="btn btn-primary btn-sm" type="submit">${ed ? (es ? "💾 Guardar cambios" : "💾 Save changes") : (es ? "➕ Registrar aportación" : "➕ Add contribution")}</button>
+          </form>`;
+        })() : ""}
       </div>
+      ${!state.isDemo ? `
+      <div class="panel">
+        <h3>📋 ${es ? "Aportaciones registradas" : "Registered contributions"} (${state.year})</h3>
+        ${state.pensions.length ? `<div style="overflow-x:auto;"><table><thead><tr><th>${es ? "Fecha" : "Date"}</th><th>${es ? "Tipo" : "Type"}</th><th>${es ? "Entidad" : "Provider"}</th><th>${es ? "Importe" : "Amount"}</th><th></th></tr></thead><tbody>
+          ${state.pensions.map((c) => `<tr><td>${c.contribution_date}</td><td>${c.plan_type === "individual" ? (es ? "Individual" : "Individual") : (es ? "Empresa" : "Employer")}</td><td class="sensitive">${c.provider_name || "—"}</td><td class="sensitive">${eur(c.amount)}</td><td style="white-space:nowrap;"><button class="btn btn-secondary btn-sm" data-edit-pen="${c.id}" title="${es ? "Editar" : "Edit"}">✏️</button> <button class="btn btn-danger btn-sm" data-del-pen="${c.id}" title="${es ? "Eliminar" : "Delete"}">🗑️</button></td></tr>`).join("")}
+        </tbody></table></div>` : `<p style="color:var(--muted);font-size:0.86rem;">${es ? "Aún no has registrado aportaciones este año." : "No contributions registered for this year yet."}</p>`}
+      </div>` : ""}
     `;
   } else if (state.view === "payrolls") {
     bodyHtml = `
@@ -570,19 +584,47 @@ function renderApp() {
   if (penForm) {
     penForm.onsubmit = async (e) => {
       e.preventDefault();
-      await api("/api/v1/pensions", {
-        method: "POST",
-        body: JSON.stringify({
-          fiscal_year: state.year,
-          contribution_date: new Date().toISOString().slice(0, 10),
-          plan_type: "individual",
-          amount: document.getElementById("pen-amt").value,
-          provider_name: document.getElementById("pen-prov").value,
-        }),
-      });
+      const ed = state.editingPension;
+      const dateVal = document.getElementById("pen-date").value;
+      try {
+        await api(ed ? `/api/v1/pensions/${ed.id}` : "/api/v1/pensions", {
+          method: ed ? "PUT" : "POST",
+          body: JSON.stringify({
+            fiscal_year: ed ? ed.fiscal_year : Number(dateVal.slice(0, 4)) || state.year,
+            contribution_date: dateVal,
+            plan_type: document.getElementById("pen-type").value,
+            amount: document.getElementById("pen-amt").value,
+            provider_name: document.getElementById("pen-prov").value,
+            notes: ed ? ed.notes : "",
+          }),
+        });
+      } catch (err) {
+        alert(err.message);
+        return;
+      }
+      state.editingPension = null;
       await loadWorkspace(); render();
     };
   }
+  const penCancel = document.getElementById("pen-cancel-edit");
+  if (penCancel) {
+    penCancel.onclick = (e) => { e.preventDefault(); state.editingPension = null; render(); };
+  }
+  document.querySelectorAll("[data-edit-pen]").forEach((b) => {
+    b.onclick = () => {
+      state.editingPension = state.pensions.find((c) => c.id === b.getAttribute("data-edit-pen")) || null;
+      render();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+  });
+  document.querySelectorAll("[data-del-pen]").forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm(state.lang === "es" ? "¿Eliminar esta aportación?" : "Delete this contribution?")) return;
+      await api(`/api/v1/pensions/${b.getAttribute("data-del-pen")}`, { method: "DELETE" });
+      if (state.editingPension && state.editingPension.id === b.getAttribute("data-del-pen")) state.editingPension = null;
+      await loadWorkspace(); render();
+    };
+  });
   const s2fa = document.getElementById("setup-2fa-btn");
   if (s2fa) {
     s2fa.onclick = async () => {

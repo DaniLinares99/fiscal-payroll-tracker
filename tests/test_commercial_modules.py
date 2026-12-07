@@ -390,6 +390,35 @@ def test_fastapi_full_authenticated_workflow(
     assert r_pen.status_code == 200
     assert len(client.get("/api/v1/pensions?year=2026").json()["items"]) == 1
 
+    pen_id = r_pen.json()["item"]["id"]
+    r_upd = client.put(
+        f"/api/v1/pensions/{pen_id}",
+        json={
+            "fiscal_year": 2026,
+            "contribution_date": "2026-11-20",
+            "plan_type": "individual",
+            "amount": "900.00",
+            "provider_name": "MyInvestor",
+        },
+    )
+    assert r_upd.status_code == 200
+    assert r_upd.json()["item"]["amount"] == "900.00"
+    assert client.put(f"/api/v1/pensions/{uuid4()}", json=r_upd.json()["item"]).status_code in (
+        404,
+        422,
+    )
+    assert client.delete(f"/api/v1/pensions/{pen_id}").status_code == 200
+    assert client.get("/api/v1/pensions?year=2026").json()["items"] == []
+    client.post(
+        "/api/v1/pensions",
+        json={
+            "fiscal_year": 2026,
+            "contribution_date": "2026-11-15",
+            "plan_type": "individual",
+            "amount": "1200.00",
+            "provider_name": "Indexa",
+        },
+    )
     assert (
         client.put("/api/v1/oncall/config", json={"base_annual_salary": "48000.00"}).status_code
         == 200
