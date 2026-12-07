@@ -12,7 +12,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from icalendar import Calendar
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from src.database import DatabaseManager
@@ -111,6 +111,12 @@ class ShiftCreateSchema(BaseModel):
     external_uid: str = Field(default="", max_length=255)
     notes: str = Field(default="", max_length=255)
 
+    @model_validator(mode="after")
+    def validate_interval(self) -> ShiftCreateSchema:
+        if self.ends_at <= self.starts_at:
+            raise ValueError("La fecha y hora de fin debe ser posterior a la de inicio.")
+        return self
+
 
 class ShiftReadSchema(BaseModel):
     """Serializable shift record."""
@@ -135,6 +141,12 @@ class CalloutCreateSchema(BaseModel):
     ends_at: datetime
     is_billable_overtime: bool = True
     resolution_notes: str = Field(default="", max_length=255)
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> CalloutCreateSchema:
+        if self.ends_at <= self.starts_at:
+            raise ValueError("La fecha y hora de fin debe ser posterior a la de inicio.")
+        return self
 
 
 class CalloutReadSchema(BaseModel):

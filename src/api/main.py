@@ -751,6 +751,8 @@ def create_app() -> FastAPI:
                 "month": oncall_audit.month,
                 "standby_days": oncall_audit.standby_days,
                 "overtime_hours": str(oncall_audit.overtime_hours),
+                "theoretical_standby_eur": str(oncall_audit.theoretical_standby_eur),
+                "theoretical_overtime_eur": str(oncall_audit.theoretical_overtime_eur),
                 "theoretical_total_eur": str(oncall_audit.theoretical_total_eur),
                 "payroll_paid_eur": str(oncall_audit.payroll_paid_eur),
                 "discrepancy_eur": str(oncall_audit.discrepancy_eur),

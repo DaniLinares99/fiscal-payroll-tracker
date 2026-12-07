@@ -495,19 +495,19 @@ class PayrollCreate(BaseModel):
 
 
 class PayrollUpdate(BaseModel):
-    """Validated payload for updating an existing payroll record owned by a tenant."""
+    """Validated payload for partial or full update of an existing payroll record."""
 
-    company_name: str = Field(min_length=1, max_length=200)
-    company_cif: str = Field(default="", max_length=16)
-    year: int = Field(ge=2000, le=2100)
-    month: int = Field(ge=1, le=12)
-    is_extra_pay: bool = Field(default=False)
-    gross_salary: Decimal = Field(ge=Decimal("0.00"))
-    ss_contribution: Decimal = Field(ge=Decimal("0.00"))
-    irpf_rate: Decimal = Field(ge=Decimal("0.00"), le=Decimal("60.00"))
-    irpf_amount: Decimal = Field(ge=Decimal("0.00"))
-    net_salary: Decimal = Field(ge=Decimal("0.00"))
-    flexible_exempt_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    company_name: str | None = Field(default=None, min_length=1, max_length=200)
+    company_cif: str | None = Field(default=None, max_length=16)
+    year: int | None = Field(default=None, ge=2000, le=2100)
+    month: int | None = Field(default=None, ge=1, le=12)
+    is_extra_pay: bool | None = None
+    gross_salary: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    ss_contribution: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    irpf_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("60.00"))
+    irpf_amount: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    net_salary: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    flexible_exempt_amount: Decimal | None = Field(default=None, ge=Decimal("0.00"))
 
 
 class PayrollRead(BaseModel):

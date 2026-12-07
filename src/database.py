@@ -755,23 +755,37 @@ class PayrollRepository:
                     raise TenantAccessError(
                         "Nómina no encontrada o sin permisos de acceso para este usuario."
                     )
-                row.company_name = payload.company_name.strip()
-                row.company_cif = payload.company_cif.strip().upper()
-                row.year = payload.year
-                row.month = payload.month
-                row.is_extra_pay = payload.is_extra_pay
-                row.gross_salary = payload.gross_salary
-                row.ss_contribution = payload.ss_contribution
-                row.irpf_rate = payload.irpf_rate
-                row.irpf_amount = payload.irpf_amount
-                row.net_salary = payload.net_salary
-                row.flexible_exempt_amount = payload.flexible_exempt_amount
+                if payload.company_name is not None:
+                    row.company_name = payload.company_name.strip()
+                if payload.company_cif is not None:
+                    row.company_cif = payload.company_cif.strip().upper()
+                if payload.year is not None:
+                    row.year = payload.year
+                if payload.month is not None:
+                    row.month = payload.month
+                if payload.is_extra_pay is not None:
+                    row.is_extra_pay = payload.is_extra_pay
+                if payload.gross_salary is not None:
+                    row.gross_salary = payload.gross_salary
+                if payload.ss_contribution is not None:
+                    row.ss_contribution = payload.ss_contribution
+                if payload.irpf_rate is not None:
+                    row.irpf_rate = payload.irpf_rate
+                if payload.irpf_amount is not None:
+                    row.irpf_amount = payload.irpf_amount
+                if payload.net_salary is not None:
+                    row.net_salary = payload.net_salary
+                if payload.flexible_exempt_amount is not None:
+                    row.flexible_exempt_amount = payload.flexible_exempt_amount
                 session.flush()
                 return PayrollRead.model_validate(row)
         except IntegrityError as exc:
+            err_month = payload.month if payload.month is not None else 0
+            err_year = payload.year if payload.year is not None else 0
+            err_comp = payload.company_name or ""
             raise DuplicateRecordError(
-                f"Ya existe otra nómina registrada para {payload.month:02d}/{payload.year} "
-                f"de la empresa '{payload.company_name}'."
+                f"Ya existe otra nómina registrada para {err_month:02d}/{err_year} "
+                f"de la empresa '{err_comp}'."
             ) from exc
 
     def delete_for_user(self, user_id: UUID, payroll_id: UUID) -> None:

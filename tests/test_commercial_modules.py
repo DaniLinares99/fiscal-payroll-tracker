@@ -296,6 +296,8 @@ def test_fastapi_endpoints_and_security_headers() -> None:
     data = r_demo.json()
     assert len(data["payrolls"]) == 8
     assert data["oncall_audit"]["status"] == "UNDERPAID"
+    assert Decimal(data["oncall_audit"]["theoretical_standby_eur"]) > Decimal("0.00")
+    assert Decimal(data["oncall_audit"]["theoretical_overtime_eur"]) > Decimal("0.00")
 
 
 def test_fastapi_full_authenticated_workflow(
@@ -375,6 +377,12 @@ def test_fastapi_full_authenticated_workflow(
         ).status_code
         == 200
     )
+    # Partial PATCH updates only is_extra_pay and preserves other fields
+    r_extra = client.patch(f"/api/v1/payrolls/{pid}", json={"is_extra_pay": True})
+    assert r_extra.status_code == 200
+    assert r_extra.json()["item"]["is_extra_pay"] is True
+    assert r_extra.json()["item"]["gross_salary"] == "4100.00"
+    assert client.patch(f"/api/v1/payrolls/{pid}", json={"is_extra_pay": False}).status_code == 200
 
     # 4. Pensions & On-Call
     r_pen = client.post(
@@ -432,6 +440,17 @@ def test_fastapi_full_authenticated_workflow(
         },
     )
     assert r_sh.status_code == 200
+    assert (
+        client.post(
+            "/api/v1/oncall/shifts",
+            json={
+                "starts_at": "2026-11-06T18:00:00Z",
+                "ends_at": "2026-11-06T17:00:00Z",
+                "shift_type": "standby",
+            },
+        ).status_code
+        == 422
+    )
     assert client.get("/api/v1/oncall/audit?year=2026&month=11").status_code == 200
 
     # 5. Fiscal summary, simulator, offer comparator & exports

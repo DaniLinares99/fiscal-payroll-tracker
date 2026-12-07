@@ -652,11 +652,11 @@ function renderOncallView(es) {
         <div class="panel" style="margin-bottom:0;">
           <h3>📅 ${es ? "Importar .ics / Registrar Turno o Hora Extra" : "Import .ics / Log Shift or Overtime"}</h3>
           <form id="ics-form" style="margin-bottom:1.1rem;">
-            <label class="dropzone" id="ics-drop">
+            <div class="dropzone" id="ics-drop">
               <input id="ics-file" type="file" accept=".ics"/>
               <div class="dropzone-title">📅 ${es ? "Arrastra aquí tu calendario .ics o pulsa para elegir" : "Drag & drop your .ics calendar or click to browse"}</div>
               <div class="dropzone-sub" id="ics-file-name">${es ? "Compatible con Google Calendar, Outlook e iCal (máx. 5 MB)" : "Google Calendar, Outlook & iCal compatible (max 5 MB)"}</div>
-            </label>
+            </div>
             <button class="btn btn-secondary btn-sm" style="margin-top:0.65rem;" type="submit">📥 ${es ? "Importar rotaciones .ics" : "Import .ics shifts"}</button>
           </form>
 
@@ -724,11 +724,11 @@ function renderPayrollsView(es) {
         <div class="panel" style="margin-bottom:0;">
           <h3>📄 ${es ? "Subida Masiva (Bulk PDF)" : "Bulk PDF Upload"}</h3>
           <form id="bulk-pdf-form">
-            <label class="dropzone" id="pdf-drop">
+            <div class="dropzone" id="pdf-drop">
               <input id="pdf-files" type="file" accept=".pdf" multiple/>
               <div class="dropzone-title">📤 ${es ? "Arrastra aquí tus nóminas en PDF o pulsa para seleccionar" : "Drag & drop PDF payslips or click to browse"}</div>
               <div class="dropzone-sub" id="pdf-file-names">${es ? "Puedes subir un año entero de golpe · Validación NIF Módulo 23" : "Multi-file upload · Automatic NIF ownership check"}</div>
-            </label>
+            </div>
             <button class="btn btn-primary btn-sm" style="margin-top:0.75rem;" type="submit">📤 ${es ? "Procesar lote PDF" : "Process PDF batch"}</button>
           </form>
           ${state.bulkUploadReport.length ? `<div style="margin-top:0.75rem;">${state.bulkUploadReport.map((r) => `<div class="alert ${r.status === "saved" ? "alert-ok" : "alert-err"}" style="margin:0.35rem 0;padding:0.45rem 0.75rem;"><strong>${esc(r.file)}</strong>: ${r.status === "saved" ? (es ? "Guardada" : "Saved") : esc(r.detail)}</div>`).join("")}</div>` : ""}
@@ -1077,17 +1077,19 @@ function renderApp() {
         render();
         return;
       }
-      const res = await api("/api/v1/fiscal/simulate", {
-        method: "POST",
-        body: JSON.stringify({
-          year: state.year,
-          salary_change_pct: String(chg),
-          extra_bonus_eur: String(bonus),
-          custom_irpf_rate_pct: customIrpf || null,
-        }),
-      });
-      state.simResult = res.simulation;
-      render();
+      try {
+        const res = await api("/api/v1/fiscal/simulate", {
+          method: "POST",
+          body: JSON.stringify({
+            year: state.year,
+            salary_change_pct: String(chg),
+            extra_bonus_eur: String(bonus),
+            custom_irpf_rate_pct: customIrpf || null,
+          }),
+        });
+        state.simResult = res.simulation;
+        render();
+      } catch (err) { alert(err.message); }
     };
   }
   const offerForm = document.getElementById("offer-form");
@@ -1109,12 +1111,14 @@ function renderApp() {
         render();
         return;
       }
-      const res = await api("/api/v1/fiscal/compare-offer", {
-        method: "POST",
-        body: JSON.stringify({ current_annual_gross: cur, offer_annual_gross: nw }),
-      });
-      state.offerResult = res.comparison;
-      render();
+      try {
+        const res = await api("/api/v1/fiscal/compare-offer", {
+          method: "POST",
+          body: JSON.stringify({ current_annual_gross: cur, offer_annual_gross: nw }),
+        });
+        state.offerResult = res.comparison;
+        render();
+      } catch (err) { alert(err.message); }
     };
   }
 
@@ -1134,22 +1138,24 @@ function renderApp() {
   if (ocCfgForm) {
     ocCfgForm.onsubmit = async (e) => {
       e.preventDefault();
-      await api("/api/v1/oncall/config", {
-        method: "PUT",
-        body: JSON.stringify({
-          base_annual_salary: document.getElementById("cfg-base").value,
-          annual_convention_hours: document.getElementById("cfg-hrs").value,
-          overtime_weekday_multiplier: document.getElementById("cfg-m-wd").value,
-          overtime_holiday_multiplier: document.getElementById("cfg-m-hol").value,
-          standby_hourly_rate: document.getElementById("cfg-st-hr").value,
-          standby_weekday_rate: document.getElementById("cfg-st-wd").value,
-          standby_saturday_rate: document.getElementById("cfg-st-sat").value,
-          standby_sunday_holiday_rate: document.getElementById("cfg-st-hol").value,
-          standby_special_holiday_rate: document.getElementById("cfg-st-sp").value,
-          payroll_lag_months: Number(document.getElementById("cfg-lag").value),
-        }),
-      });
-      await loadWorkspace(); render();
+      try {
+        await api("/api/v1/oncall/config", {
+          method: "PUT",
+          body: JSON.stringify({
+            base_annual_salary: document.getElementById("cfg-base").value,
+            annual_convention_hours: document.getElementById("cfg-hrs").value,
+            overtime_weekday_multiplier: document.getElementById("cfg-m-wd").value,
+            overtime_holiday_multiplier: document.getElementById("cfg-m-hol").value,
+            standby_hourly_rate: document.getElementById("cfg-st-hr").value,
+            standby_weekday_rate: document.getElementById("cfg-st-wd").value,
+            standby_saturday_rate: document.getElementById("cfg-st-sat").value,
+            standby_sunday_holiday_rate: document.getElementById("cfg-st-hol").value,
+            standby_special_holiday_rate: document.getElementById("cfg-st-sp").value,
+            payroll_lag_months: Number(document.getElementById("cfg-lag").value),
+          }),
+        });
+        await loadWorkspace(); render();
+      } catch (err) { alert(err.message); }
     };
   }
   bindDropzone("ics-drop", "ics-file", "ics-file-name");
@@ -1171,44 +1177,52 @@ function renderApp() {
   if (shForm) {
     shForm.onsubmit = async (e) => {
       e.preventDefault();
-      await api("/api/v1/oncall/shifts", {
-        method: "POST",
-        body: JSON.stringify({
-          shift_type: document.getElementById("sh-type").value,
-          starts_at: new Date(document.getElementById("sh-start").value).toISOString(),
-          ends_at: new Date(document.getElementById("sh-end").value).toISOString(),
-          source: "manual",
-        }),
-      });
-      await loadWorkspace(); render();
+      try {
+        await api("/api/v1/oncall/shifts", {
+          method: "POST",
+          body: JSON.stringify({
+            shift_type: document.getElementById("sh-type").value,
+            starts_at: new Date(document.getElementById("sh-start").value).toISOString(),
+            ends_at: new Date(document.getElementById("sh-end").value).toISOString(),
+            source: "manual",
+          }),
+        });
+        await loadWorkspace(); render();
+      } catch (err) { alert(err.message); }
     };
   }
   const coForm = document.getElementById("co-form");
   if (coForm) {
     coForm.onsubmit = async (e) => {
       e.preventDefault();
-      await api("/api/v1/oncall/callouts", {
-        method: "POST",
-        body: JSON.stringify({
-          starts_at: new Date(document.getElementById("co-start").value).toISOString(),
-          ends_at: new Date(document.getElementById("co-end").value).toISOString(),
-          is_billable_overtime: true,
-          resolution_notes: document.getElementById("co-note").value,
-        }),
-      });
-      await loadWorkspace(); render();
+      try {
+        await api("/api/v1/oncall/callouts", {
+          method: "POST",
+          body: JSON.stringify({
+            starts_at: new Date(document.getElementById("co-start").value).toISOString(),
+            ends_at: new Date(document.getElementById("co-end").value).toISOString(),
+            is_billable_overtime: true,
+            resolution_notes: document.getElementById("co-note").value,
+          }),
+        });
+        await loadWorkspace(); render();
+      } catch (err) { alert(err.message); }
     };
   }
   document.querySelectorAll("[data-del-sh]").forEach((b) => {
     b.onclick = async () => {
-      await api(`/api/v1/oncall/shifts/${b.getAttribute("data-del-sh")}`, { method: "DELETE" });
-      await loadWorkspace(); render();
+      try {
+        await api(`/api/v1/oncall/shifts/${b.getAttribute("data-del-sh")}`, { method: "DELETE" });
+        await loadWorkspace(); render();
+      } catch (err) { alert(err.message); }
     };
   });
   document.querySelectorAll("[data-del-co]").forEach((b) => {
     b.onclick = async () => {
-      await api(`/api/v1/oncall/callouts/${b.getAttribute("data-del-co")}`, { method: "DELETE" });
-      await loadWorkspace(); render();
+      try {
+        await api(`/api/v1/oncall/callouts/${b.getAttribute("data-del-co")}`, { method: "DELETE" });
+        await loadWorkspace(); render();
+      } catch (err) { alert(err.message); }
     };
   });
 
@@ -1263,9 +1277,11 @@ function renderApp() {
       if (!files.length) return alert(es ? "Selecciona uno o más PDFs." : "Select one or more PDF files.");
       const fd = new FormData();
       for (const f of files) fd.append("files", f);
-      const res = await api("/api/v1/payrolls/upload", { method: "POST", body: fd });
-      state.bulkUploadReport = res.results || [];
-      await loadWorkspace(); render();
+      try {
+        const res = await api("/api/v1/payrolls/upload", { method: "POST", body: fd });
+        state.bulkUploadReport = res.results || [];
+        await loadWorkspace(); render();
+      } catch (err) { alert(err.message); }
     };
   }
   const manPayForm = document.getElementById("manual-pay-form");
@@ -1313,8 +1329,10 @@ function renderApp() {
       const id = b.getAttribute("data-toggle-extra");
       const p = state.payrolls.find((x) => x.id === id);
       if (!p) return;
-      await api(`/api/v1/payrolls/${id}`, { method: "PATCH", body: JSON.stringify({ is_extra_pay: !p.is_extra_pay }) });
-      await loadWorkspace(); render();
+      try {
+        await api(`/api/v1/payrolls/${id}`, { method: "PATCH", body: JSON.stringify({ is_extra_pay: !p.is_extra_pay }) });
+        await loadWorkspace(); render();
+      } catch (err) { alert(err.message); }
     };
   });
   document.querySelectorAll("[data-edit-pay]").forEach((b) => {
@@ -1328,8 +1346,10 @@ function renderApp() {
     b.onclick = async (e) => {
       e.stopPropagation();
       if (!confirm(es ? "¿Eliminar esta nómina?" : "Delete this payslip?")) return;
-      await api(`/api/v1/payrolls/${b.getAttribute("data-del-pay")}`, { method: "DELETE" });
-      await loadWorkspace(); render();
+      try {
+        await api(`/api/v1/payrolls/${b.getAttribute("data-del-pay")}`, { method: "DELETE" });
+        await loadWorkspace(); render();
+      } catch (err) { alert(err.message); }
     };
   });
 
@@ -1444,8 +1464,10 @@ function renderApp() {
       if (document.getElementById("del-confirm-txt").value.trim().toUpperCase() !== "ELIMINAR") {
         return alert(es ? "Escribe exactamente ELIMINAR." : "Type ELIMINAR to confirm.");
       }
-      await api("/api/v1/auth/me", { method: "DELETE" });
-      state.deleteModalOpen = false; state.user = null; render();
+      try {
+        await api("/api/v1/auth/me", { method: "DELETE" });
+        state.deleteModalOpen = false; state.user = null; render();
+      } catch (err) { alert(err.message); }
     };
   }
 
@@ -1468,8 +1490,10 @@ function renderApp() {
   document.querySelectorAll("[data-del-user]").forEach((b) => {
     b.onclick = async () => {
       if (!confirm(es ? "¿Eliminar esta cuenta y todos sus datos? (Art. 17 RGPD)" : "Delete this account and all its data? (GDPR Art. 17)")) return;
-      await api(`/api/v1/admin/users/${b.getAttribute("data-del-user")}`, { method: "DELETE" });
-      state.adminData = await api("/api/v1/admin/overview"); render();
+      try {
+        await api(`/api/v1/admin/users/${b.getAttribute("data-del-user")}`, { method: "DELETE" });
+        state.adminData = await api("/api/v1/admin/overview"); render();
+      } catch (err) { alert(err.message); }
     };
   });
 }
