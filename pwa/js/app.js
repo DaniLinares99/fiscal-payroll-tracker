@@ -16,6 +16,7 @@ const state = {
   oncallCallouts: [],
   oncallAudit: null,
   yearlyHistory: [],
+  adminData: null,
   mfaToken: null,
   authTab: "login",
   msg: null,
@@ -361,6 +362,9 @@ function renderApp() {
     ["payrolls", "📄", es ? "Nóminas" : "Payslips"],
     ["profile", "🛡️", es ? "Seguridad" : "Security"],
   ];
+  const isAdmin = !state.isDemo && state.user.role === "admin";
+  if (isAdmin) navs.push(["admin", "⚙️", "Admin"]);
+  if (!navs.some((n) => n[0] === state.view)) state.view = "dashboard";
 
   let bodyHtml = "";
   if (state.view === "dashboard" && s) {
@@ -438,6 +442,27 @@ function renderApp() {
         </tbody></table>
       </div>
     `;
+  } else if (state.view === "admin" && isAdmin) {
+    const ad = state.adminData;
+    const m = ad ? ad.metrics : null;
+    bodyHtml = ad ? `
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">${es ? "Usuarios" : "Users"}</div><div class="kpi-val">${m.total_users}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${es ? "Verificados" : "Verified"}</div><div class="kpi-val">${m.verified_users}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${es ? "Sin verificar" : "Unverified"}</div><div class="kpi-val">${m.unverified_users}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${es ? "Nóminas" : "Payslips"}</div><div class="kpi-val">${m.total_payrolls_stored}</div></div>
+      </div>
+      <div class="panel"><h3>👥 ${es ? "Directorio minimizado (RGPD)" : "Minimized directory (GDPR)"}</h3>
+        <div style="overflow-x:auto;"><table><thead><tr><th>Email</th><th>NIF</th><th>Rol</th><th>${es ? "Verificado" : "Verified"}</th><th>${es ? "Nóminas" : "Payslips"}</th><th></th></tr></thead><tbody>
+        ${ad.users.map((u) => `<tr><td class="sensitive">${u.email}</td><td class="sensitive">${u.masked_nif}</td><td>${u.role}</td><td>${u.is_email_verified ? "✅" : "⏳"}</td><td>${u.payrolls_count}</td><td>${u.user_id === state.user.user_id ? "" : `<button class="btn btn-danger btn-sm" data-del-user="${u.user_id}">🗑️</button>`}</td></tr>`).join("")}
+        </tbody></table></div>
+      </div>
+      <div class="panel"><h3>📜 ${es ? "Registro de auditoría (sin PII)" : "Audit log (no PII)"}</h3>
+        <div style="overflow-x:auto;"><table><thead><tr><th>${es ? "Fecha" : "Date"}</th><th>${es ? "Acción" : "Action"}</th><th>${es ? "Detalle" : "Details"}</th></tr></thead><tbody>
+        ${ad.audit_logs.map((l) => `<tr><td>${new Date(l.created_at).toLocaleString(es ? "es-ES" : "en-GB")}</td><td>${l.action}</td><td>${l.details}</td></tr>`).join("")}
+        </tbody></table></div>
+      </div>
+    ` : `<div class="panel">${es ? "Cargando…" : "Loading…"}</div>`;
   } else {
     bodyHtml = `
       <div class="panel">
@@ -459,7 +484,13 @@ function renderApp() {
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand-row"><img src="/icon.svg" width="28" height="28"/><strong>FiscalTracker</strong></div>
-      <div style="font-size:0.82rem;color:var(--muted);">${state.user.full_name}<br/><span class="sensitive">${state.user.email}</span></div>
+      <div class="panel" style="margin:0;padding:0.8rem;display:grid;gap:0.3rem;">
+        <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;"><strong>${state.user.full_name}</strong>${isAdmin ? `<span style="background:rgba(245,158,11,0.18);color:var(--amber);border-radius:6px;padding:0.1rem 0.4rem;font-size:0.7rem;font-weight:700;">ADMIN</span>` : ""}</div>
+        <div class="sensitive" style="font-size:0.8rem;color:var(--muted);word-break:break-all;">${state.user.email}</div>
+        <div style="font-size:0.8rem;color:var(--muted);">${state.isDemo ? "🧪 DEMO" : `🔒 NIF <span class="sensitive">${state.user.nif}</span>`}</div>
+        <div style="font-size:0.8rem;color:var(--muted);">${state.user.autonomous_region} · ${state.user.annual_payments} ${es ? "pagas" : "payments"}${state.user.is_beckham_regime ? " · Beckham 24%" : ""}</div>
+        <select id="year-select" aria-label="${es ? "Ejercicio fiscal" : "Fiscal year"}" style="margin-top:0.3rem;">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${es ? "Ejercicio" : "Fiscal year"} ${y}</option>`; }).join("")}</select>
+      </div>
       ${navs.map(([id, icon, lbl]) => `<button class="nav-item ${state.view === id ? "active" : ""}" data-nav="${id}">${icon} ${lbl}</button>`).join("")}
       <div style="margin-top:auto;display:grid;gap:0.5rem;">
         <button id="privacy-btn" class="btn btn-secondary btn-sm">${state.privacy ? "🙈 Quitar Blur" : "👁️ Modo Privacidad"}</button>
@@ -482,7 +513,31 @@ function renderApp() {
   </div>`;
 
   document.querySelectorAll("[data-nav]").forEach((el) => {
-    el.onclick = () => { state.view = el.getAttribute("data-nav"); render(); };
+    el.onclick = async () => {
+      state.view = el.getAttribute("data-nav");
+      if (state.view === "admin") {
+        state.adminData = null;
+        render();
+        try { state.adminData = await api("/api/v1/admin/overview"); } catch (e) { state.view = "dashboard"; }
+      }
+      render();
+    };
+  });
+  const yearSel = document.getElementById("year-select");
+  if (yearSel) {
+    yearSel.onchange = async () => {
+      state.year = Number(yearSel.value);
+      await loadWorkspace();
+      render();
+    };
+  }
+  document.querySelectorAll("[data-del-user]").forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm(state.lang === "es" ? "¿Eliminar esta cuenta y todos sus datos? (Art. 17 RGPD)" : "Delete this account and all its data? (GDPR Art. 17)")) return;
+      await api(`/api/v1/admin/users/${b.getAttribute("data-del-user")}`, { method: "DELETE" });
+      state.adminData = await api("/api/v1/admin/overview");
+      render();
+    };
   });
   document.getElementById("privacy-btn").onclick = togglePrivacy;
   document.getElementById("m-privacy-btn").onclick = togglePrivacy;
