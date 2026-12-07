@@ -95,9 +95,7 @@ flowchart TB
 │   ├── pensions.py      # Plan de pensiones
 │   ├── report.py        # PDF y Excel
 │   ├── billing.py       # LemonSqueezy + feature flags
-│   ├── mailer.py        # Email (Resend / SMTP)
-│   ├── i18n.py          # Textos ES/EN
-│   └── app.py           # Frontend Streamlit heredado (ya no se despliega)
+│   └── mailer.py        # Email (Resend / SMTP)
 ├── tests/
 ├── .env.example
 ├── pyproject.toml

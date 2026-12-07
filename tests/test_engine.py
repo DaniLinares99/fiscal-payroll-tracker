@@ -15,7 +15,6 @@ from src.engine import (
     evaluate_retention_traffic_light,
     simulate_what_if_scenario,
 )
-from src.i18n import t
 from src.models import PayrollRead, RetentionStatus, UserProfileRead
 from src.report import generate_annual_fiscal_report_pdf
 
@@ -259,9 +258,3 @@ def test_dependents_reduce_estimated_liability() -> None:
     assert with_kids < base
     assert compute_personal_and_family_minimum(0) == Decimal("5550.00")
     assert compute_personal_and_family_minimum(2) == Decimal("10650.00")
-
-
-def test_i18n_returns_both_languages_and_falls_back() -> None:
-    assert t("tab_login", "es") == "Iniciar Sesión"
-    assert t("tab_login", "en") == "Sign In"
-    assert t("missing_key_xyz", "en") == "missing_key_xyz"
