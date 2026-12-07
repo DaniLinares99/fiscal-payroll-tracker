@@ -218,3 +218,27 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; }
   }
   .bottom-nav button.active { color: var(--emerald-bright); background: rgba(16, 185, 129, 0.12); }
 }
+
+/* Fiscal year selector (sidebar) */
+.year-select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  margin-top: 0.4rem;
+  padding: 0.55rem 2rem 0.55rem 0.8rem;
+  background-color: rgba(16, 185, 129, 0.08);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%2334D399' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  color: var(--text);
+  border: 1px solid var(--border-accent);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.year-select:hover { background-color: rgba(16, 185, 129, 0.16); }
+.year-select:focus-visible { outline: 2px solid var(--emerald-bright); outline-offset: 2px; }
+.year-select option { background: var(--surface); color: var(--text); }

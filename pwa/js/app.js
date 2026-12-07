@@ -489,7 +489,7 @@ function renderApp() {
         <div class="sensitive" style="font-size:0.8rem;color:var(--muted);word-break:break-all;">${state.user.email}</div>
         <div style="font-size:0.8rem;color:var(--muted);">${state.isDemo ? "🧪 DEMO" : `🔒 NIF <span class="sensitive">${state.user.nif}</span>`}</div>
         <div style="font-size:0.8rem;color:var(--muted);">${state.user.autonomous_region} · ${state.user.annual_payments} ${es ? "pagas" : "payments"}${state.user.is_beckham_regime ? " · Beckham 24%" : ""}</div>
-        <select id="year-select" aria-label="${es ? "Ejercicio fiscal" : "Fiscal year"}" style="margin-top:0.3rem;">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${es ? "Ejercicio" : "Fiscal year"} ${y}</option>`; }).join("")}</select>
+        <select id="year-select" aria-label="${es ? "Ejercicio fiscal" : "Fiscal year"}" class="year-select">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${es ? "Ejercicio" : "Fiscal year"} ${y}</option>`; }).join("")}</select>
       </div>
       ${navs.map(([id, icon, lbl]) => `<button class="nav-item ${state.view === id ? "active" : ""}" data-nav="${id}">${icon} ${lbl}</button>`).join("")}
       <div style="margin-top:auto;display:grid;gap:0.5rem;">
