@@ -237,8 +237,15 @@ class OnCallRateConfig(Base):
     overtime_weekday_multiplier: Mapped[Decimal] = mapped_column(
         Numeric(4, 2), nullable=False, default=Decimal("1.75")
     )
+    overtime_saturday_multiplier: Mapped[Decimal] = mapped_column(
+        Numeric(4, 2), nullable=False, default=Decimal("1.75")
+    )
     overtime_holiday_multiplier: Mapped[Decimal] = mapped_column(
         Numeric(4, 2), nullable=False, default=Decimal("2.00")
+    )
+    standby_billing_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="daily")
+    standby_billing_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="daily"
     )
     standby_weekday_rate: Mapped[Decimal] = mapped_column(
         Numeric(8, 2), nullable=False, default=Decimal("30.00")

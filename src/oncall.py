@@ -92,7 +92,9 @@ class RateConfigSchema(BaseModel):
     base_annual_salary: Decimal = Field(default=Decimal("36000.00"), gt=Decimal("0"))
     annual_convention_hours: Decimal = Field(default=Decimal("1760.00"), gt=Decimal("0"))
     overtime_weekday_multiplier: Decimal = Field(default=Decimal("1.75"), ge=Decimal("1.00"))
+    overtime_saturday_multiplier: Decimal = Field(default=Decimal("1.75"), ge=Decimal("1.00"))
     overtime_holiday_multiplier: Decimal = Field(default=Decimal("2.00"), ge=Decimal("1.00"))
+    standby_billing_mode: str = Field(default="daily", pattern="^(daily|hourly)$")
     standby_weekday_rate: Decimal = Field(default=Decimal("30.00"), ge=Decimal("0.00"))
     standby_hourly_rate: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     standby_saturday_rate: Decimal = Field(default=Decimal("45.00"), ge=Decimal("0.00"))
@@ -248,6 +250,26 @@ def parse_ics_shifts(ics_bytes: bytes, *, keyword_filter: str = "") -> list[Shif
     return results
 
 
+def _standby_rate_for_day(day: date, config: RateConfigSchema, holidays: set[date]) -> Decimal:
+    if is_special_holiday(day):
+        return config.standby_special_holiday_rate
+    if day in holidays or day.weekday() == 6:
+        return config.standby_sunday_holiday_rate
+    if day.weekday() == 5:
+        return config.standby_saturday_rate
+    return config.standby_weekday_rate
+
+
+def _overtime_multiplier_for_day(
+    day: date, config: RateConfigSchema, holidays: set[date]
+) -> Decimal:
+    if day in holidays or day.weekday() == 6:
+        return config.overtime_holiday_multiplier
+    if day.weekday() == 5:
+        return config.overtime_saturday_multiplier
+    return config.overtime_weekday_multiplier
+
+
 def compute_monthly_oncall_audit(
     *,
     year: int,
@@ -263,6 +285,7 @@ def compute_monthly_oncall_audit(
     holidays = spanish_holidays_for_year(year, autonomous_region)
 
     standby_dates: set[date] = set()
+    standby_hours_by_day: dict[date, Decimal] = {}
     standby_hours_total = Decimal("0.00")
     overtime_hours_total = Decimal("0.00")
     overtime_eur_total = Decimal("0.00")
@@ -273,13 +296,12 @@ def compute_monthly_oncall_audit(
                 continue
             if sh.shift_type == "standby":
                 standby_dates.add(local_day)
+                standby_hours_by_day[local_day] = (
+                    standby_hours_by_day.get(local_day, Decimal("0.00")) + hrs
+                )
                 standby_hours_total += hrs
             else:
-                mult = (
-                    config.overtime_holiday_multiplier
-                    if (local_day.weekday() == 6 or local_day in holidays)
-                    else config.overtime_weekday_multiplier
-                )
+                mult = _overtime_multiplier_for_day(local_day, config, holidays)
                 overtime_hours_total += hrs
                 overtime_eur_total += hrs * hourly_rate * mult
 
@@ -289,27 +311,19 @@ def compute_monthly_oncall_audit(
         for local_day, hrs in _split_interval_by_day(co.starts_at, co.ends_at):
             if local_day.year != year or local_day.month != month:
                 continue
-            mult = (
-                config.overtime_holiday_multiplier
-                if (local_day.weekday() == 6 or local_day in holidays)
-                else config.overtime_weekday_multiplier
-            )
+            mult = _overtime_multiplier_for_day(local_day, config, holidays)
             overtime_hours_total += hrs
             overtime_eur_total += hrs * hourly_rate * mult
 
     standby_eur_total = Decimal("0.00")
-    if config.standby_hourly_rate > Decimal("0.00"):
+    if config.standby_billing_mode == "hourly":
+        for day, hrs in standby_hours_by_day.items():
+            standby_eur_total += hrs * _standby_rate_for_day(day, config, holidays)
+    elif config.standby_hourly_rate > Decimal("0.00"):
         standby_eur_total = standby_hours_total * config.standby_hourly_rate
     else:
         for day in standby_dates:
-            if is_special_holiday(day):
-                standby_eur_total += config.standby_special_holiday_rate
-            elif day in holidays or day.weekday() == 6:
-                standby_eur_total += config.standby_sunday_holiday_rate
-            elif day.weekday() == 5:
-                standby_eur_total += config.standby_saturday_rate
-            else:
-                standby_eur_total += config.standby_weekday_rate
+            standby_eur_total += _standby_rate_for_day(day, config, holidays)
 
     standby_eur = _q(standby_eur_total)
     overtime_eur = _q(overtime_eur_total)

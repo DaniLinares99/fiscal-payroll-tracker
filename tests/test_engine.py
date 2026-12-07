@@ -278,3 +278,14 @@ def test_combined_extra_pay_does_not_inflate_projection() -> None:
     )
     assert summary.projected_annual_gross == Decimal("42000.00")
     assert summary.projected_annual_irpf_withheld == Decimal("8400.00")
+
+
+def test_all_spanish_autonomous_regions_supported() -> None:
+    from src.engine import AUTONOMIC_IRPF_BRACKETS
+
+    assert len(AUTONOMIC_IRPF_BRACKETS) == 20
+    for region in AUTONOMIC_IRPF_BRACKETS:
+        quota = estimate_annual_irpf_liability(
+            Decimal("40000.00"), Decimal("2580.00"), autonomous_region=region
+        )
+        assert quota > Decimal("0.00")

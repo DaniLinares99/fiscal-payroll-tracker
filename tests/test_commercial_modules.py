@@ -647,6 +647,63 @@ def test_oncall_standby_hourly_rate_and_ics_validation() -> None:
     validate_ics_upload(b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR")
 
 
+def test_oncall_hourly_by_day_mode_and_split_overtime_multipliers() -> None:
+    uid = uuid4()
+    cfg = RateConfigSchema(
+        base_annual_salary=Decimal("40000.00"),
+        annual_convention_hours=Decimal("1768.00"),
+        overtime_weekday_multiplier=Decimal("1.75"),
+        overtime_saturday_multiplier=Decimal("1.75"),
+        overtime_holiday_multiplier=Decimal("2.50"),
+        standby_billing_mode="hourly",
+        standby_weekday_rate=Decimal("3.66"),
+        standby_saturday_rate=Decimal("4.50"),
+        standby_sunday_holiday_rate=Decimal("4.50"),
+        standby_special_holiday_rate=Decimal("9.00"),
+    )
+    # Standby Fri 2026-12-25 (10h @9.00=90.00) + Sat 2026-12-26 (10h @4.50=45.00)
+    shifts = [
+        ShiftReadSchema(
+            id=uuid4(),
+            user_id=uid,
+            starts_at=datetime(2026, 12, 25, 13, 0, tzinfo=UTC),  # 14:00 Madrid (10h on Fri 25)
+            ends_at=datetime(2026, 12, 26, 9, 0, tzinfo=UTC),  # 10:00 Madrid (10h on Sat 26)
+            shift_type="standby",
+            source="manual",
+            external_uid="",
+            notes="",
+        )
+    ]
+    # 2h callout on Sunday 2026-12-27 @ 2.50x + 2h callout on Mon 2026-12-28 @ 1.75x
+    callouts = [
+        CalloutReadSchema(
+            id=uuid4(),
+            user_id=uid,
+            shift_id=None,
+            starts_at=datetime(2026, 12, 27, 10, 0, tzinfo=UTC),
+            ends_at=datetime(2026, 12, 27, 12, 0, tzinfo=UTC),
+            is_billable_overtime=True,
+            resolution_notes="Sunday",
+        ),
+        CalloutReadSchema(
+            id=uuid4(),
+            user_id=uid,
+            shift_id=None,
+            starts_at=datetime(2026, 12, 28, 10, 0, tzinfo=UTC),
+            ends_at=datetime(2026, 12, 28, 12, 0, tzinfo=UTC),
+            is_billable_overtime=True,
+            resolution_notes="Monday",
+        ),
+    ]
+    audit = compute_monthly_oncall_audit(
+        year=2026, month=12, config=cfg, shifts=shifts, callouts=callouts, payrolls=[]
+    )
+    assert audit.theoretical_standby_eur == Decimal("135.00")
+    assert audit.overtime_hours == Decimal("4.00")
+    # (40000 / 1768) * (2*2.50 + 2*1.75) = 22.624434... * 8.5 = 192.31 EUR
+    assert audit.theoretical_overtime_eur == Decimal("192.31")
+
+
 def test_change_password_ics_export_and_spa_refresh(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

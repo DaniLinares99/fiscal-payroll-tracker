@@ -2,11 +2,25 @@ const root = document.getElementById("root");
 
 const REGIONS = [
   "Estatal (Referencia)",
-  "Madrid",
-  "Cataluña",
   "Andalucía",
+  "Aragón",
+  "Asturias",
+  "Canarias",
+  "Cantabria",
+  "Castilla-La Mancha",
+  "Castilla y León",
+  "Cataluña",
+  "Ceuta",
   "Comunidad Valenciana",
+  "Extremadura",
   "Galicia",
+  "Islas Baleares",
+  "La Rioja",
+  "Madrid",
+  "Melilla",
+  "Navarra (Régimen Foral — ref.)",
+  "País Vasco (Régimen Foral — ref.)",
+  "Región de Murcia",
 ];
 
 const MONTHS_ES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
@@ -540,9 +554,9 @@ function renderDashboardView(es) {
       <div class="panel" style="margin-bottom:0;">
         <h3>🔮 ${es ? "Simulador «Qué pasa si…»" : "What-If Fiscal Simulator"}</h3>
         <form id="sim-form" class="field-row">
-          <div class="field"><label>${es ? "Subida / bajada salarial (%)" : "Salary change (%)"}</label><input id="sim-pct" type="number" step="0.5" value="5"/></div>
-          <div class="field"><label>${es ? "Bonus extra (€)" : "Extra bonus (€)"}</label><input id="sim-bonus" type="number" step="100" value="0"/></div>
-          <div class="field"><label>${es ? "IRPF personalizado (%)" : "Custom IRPF (%)"}</label><input id="sim-irpf" type="number" step="0.1" placeholder="${es ? "Auto" : "Auto"}"/></div>
+          <div class="field"><label>${es ? "Subida / bajada salarial (%)" : "Salary change (%)"}</label><input id="sim-pct" type="number" step="any" value="5"/></div>
+          <div class="field"><label>${es ? "Bonus extra (€)" : "Extra bonus (€)"}</label><input id="sim-bonus" type="number" step="any" value="0"/></div>
+          <div class="field"><label>${es ? "IRPF personalizado (%)" : "Custom IRPF (%)"}</label><input id="sim-irpf" type="number" step="any" placeholder="${es ? "Auto" : "Auto"}"/></div>
           <button class="btn btn-primary btn-sm" type="submit">🧮 ${es ? "Simular" : "Simulate"}</button>
         </form>
         ${state.simResult ? `
@@ -558,8 +572,8 @@ function renderDashboardView(es) {
       <div class="panel" style="margin-bottom:0;">
         <h3>💼 ${es ? "Comparador de Nueva Oferta Salarial" : "Job Offer Net Comparator"}</h3>
         <form id="offer-form" class="field-row">
-          <div class="field"><label>${es ? "Bruto actual (€)" : "Current gross (€)"}</label><input id="off-cur" type="number" step="500" required value="${Math.round(num(s.projected_annual_gross) || 40000)}"/></div>
-          <div class="field"><label>${es ? "Nueva oferta (€)" : "Offer gross (€)"}</label><input id="off-new" type="number" step="500" required value="${Math.round((num(s.projected_annual_gross) || 40000) + 8000)}"/></div>
+          <div class="field"><label>${es ? "Bruto actual (€)" : "Current gross (€)"}</label><input id="off-cur" type="number" step="any" min="0" required value="${Math.round(num(s.projected_annual_gross) || 40000)}"/></div>
+          <div class="field"><label>${es ? "Nueva oferta (€)" : "Offer gross (€)"}</label><input id="off-new" type="number" step="any" min="0" required value="${Math.round((num(s.projected_annual_gross) || 40000) + 8000)}"/></div>
           <button class="btn btn-primary btn-sm" type="submit">⚖️ ${es ? "Comparar" : "Compare"}</button>
         </form>
         ${state.offerResult ? `
@@ -587,20 +601,24 @@ function renderDashboardView(es) {
 function renderOncallView(es) {
   const aud = state.oncallAudit;
   const cfg = state.oncallConfig || {
-    base_annual_salary: "36000.00",
-    annual_convention_hours: "1760.00",
+    base_annual_salary: "40000.00",
+    annual_convention_hours: "1768.00",
     overtime_weekday_multiplier: "1.75",
-    overtime_holiday_multiplier: "2.00",
+    overtime_saturday_multiplier: "1.75",
+    overtime_holiday_multiplier: "2.50",
+    standby_billing_mode: "hourly",
     standby_hourly_rate: "0.00",
-    standby_weekday_rate: "30.00",
-    standby_saturday_rate: "45.00",
-    standby_sunday_holiday_rate: "60.00",
-    standby_special_holiday_rate: "90.00",
+    standby_weekday_rate: "3.66",
+    standby_saturday_rate: "4.50",
+    standby_sunday_holiday_rate: "4.50",
+    standby_special_holiday_rate: "9.00",
     payroll_lag_months: 0,
   };
-  const hourlyBase = Number(cfg.base_annual_salary || 36000) / Math.max(1, Number(cfg.annual_convention_hours || 1760));
+  const hourlyBase = Number(cfg.base_annual_salary || 40000) / Math.max(1, Number(cfg.annual_convention_hours || 1768));
   const extraWdRate = hourlyBase * Number(cfg.overtime_weekday_multiplier || 1.75);
-  const extraHolRate = hourlyBase * Number(cfg.overtime_holiday_multiplier || 2.0);
+  const extraSatRate = hourlyBase * Number(cfg.overtime_saturday_multiplier || 1.75);
+  const extraHolRate = hourlyBase * Number(cfg.overtime_holiday_multiplier || 2.5);
+  const unit = (cfg.standby_billing_mode || "daily") === "hourly" ? "€/h" : (es ? "€/día" : "€/day");
   const mNames = es ? MONTHS_ES : MONTHS_EN;
   const today = new Date().toISOString().slice(0, 10);
 
@@ -627,23 +645,26 @@ function renderOncallView(es) {
       <div class="grid-2">
         <div class="panel" style="margin-bottom:0;">
           <h3>💶 ${es ? "Tarifas de Guardias y Horas Extra" : "Standby & Overtime Rates"}</h3>
-          <p style="font-size:0.82rem;color:var(--muted);margin-bottom:0.8rem;">${es ? `Valor hora ordinaria: <strong>${eur(hourlyBase)}</strong> · Extra L-S: <strong>${eur(extraWdRate)}/h</strong> · Extra Dom/Festivo: <strong>${eur(extraHolRate)}/h</strong>` : `Base hourly: <strong>${eur(hourlyBase)}</strong> · Weekday OT: <strong>${eur(extraWdRate)}/h</strong> · Holiday OT: <strong>${eur(extraHolRate)}/h</strong>`}</p>
+          <p style="font-size:0.82rem;color:var(--muted);margin-bottom:0.8rem;">${es ? `Hora ordinaria: <strong>${eur(hourlyBase)}</strong> · Extra L-V: <strong>${eur(extraWdRate)}/h</strong> · Sábado: <strong>${eur(extraSatRate)}/h</strong> · Festivo y Dom: <strong>${eur(extraHolRate)}/h</strong>` : `Base hourly: <strong>${eur(hourlyBase)}</strong> · OT Mon-Fri: <strong>${eur(extraWdRate)}/h</strong> · Sat: <strong>${eur(extraSatRate)}/h</strong> · Sun & Hol: <strong>${eur(extraHolRate)}/h</strong>`}</p>
           <form id="oc-cfg-form">
             <div class="field-row">
-              <div class="field"><label>${es ? "Tarifa hora guardia (€/h · 0=fija día)" : "Standby hourly rate (€/h · 0=daily)"}</label><input id="cfg-st-hr" type="number" step="0.01" min="0" value="${cfg.standby_hourly_rate ?? 0}"/></div>
+              <div class="field"><label>${es ? "Modo cobro guardia" : "Standby billing mode"}</label><select id="cfg-mode"><option value="hourly" ${cfg.standby_billing_mode === "hourly" ? "selected" : ""}>${es ? "Por hora (€/h)" : "Hourly (€/h)"}</option><option value="daily" ${(cfg.standby_billing_mode || "daily") === "daily" ? "selected" : ""}>${es ? "Importe fijo por día (€/día)" : "Fixed per day (€/day)"}</option></select></div>
               <div class="field"><label>${es ? "Desfase pago en nómina" : "Payroll lag"}</label><select id="cfg-lag"><option value="0" ${cfg.payroll_lag_months === 0 ? "selected" : ""}>${es ? "Mismo mes" : "Same month"}</option><option value="1" ${cfg.payroll_lag_months === 1 ? "selected" : ""}>${es ? "Mes siguiente (M+1)" : "Next month (M+1)"}</option></select></div>
             </div>
             <div class="field-row">
-              <div class="field"><label>${es ? "Guardia día L-V (€)" : "Weekday standby (€)"}</label><input id="cfg-st-wd" type="number" step="0.01" min="0" value="${cfg.standby_weekday_rate}"/></div>
-              <div class="field"><label>${es ? "Sábado (€)" : "Saturday (€)"}</label><input id="cfg-st-sat" type="number" step="0.01" min="0" value="${cfg.standby_saturday_rate}"/></div>
-              <div class="field"><label>${es ? "Dom / Festivo (€)" : "Sun / Holiday (€)"}</label><input id="cfg-st-hol" type="number" step="0.01" min="0" value="${cfg.standby_sunday_holiday_rate}"/></div>
-              <div class="field"><label>${es ? "Festivo especial (€)" : "Special holiday (€)"}</label><input id="cfg-st-sp" type="number" step="0.01" min="0" value="${cfg.standby_special_holiday_rate}"/></div>
+              <div class="field"><label id="lbl-st-wd">${es ? `Guardia L-V (${unit})` : `Weekday (${unit})`}</label><input id="cfg-st-wd" type="number" step="0.01" min="0" value="${cfg.standby_weekday_rate}"/></div>
+              <div class="field"><label id="lbl-st-sat">${es ? `Guardia Sábado (${unit})` : `Saturday (${unit})`}</label><input id="cfg-st-sat" type="number" step="0.01" min="0" value="${cfg.standby_saturday_rate}"/></div>
+              <div class="field"><label id="lbl-st-hol">${es ? `Dom / Festivo (${unit})` : `Sun / Hol (${unit})`}</label><input id="cfg-st-hol" type="number" step="0.01" min="0" value="${cfg.standby_sunday_holiday_rate}"/></div>
+              <div class="field"><label id="lbl-st-sp">${es ? `25-Dic / 1-Ene (${unit})` : `Dec 25 / Jan 1 (${unit})`}</label><input id="cfg-st-sp" type="number" step="0.01" min="0" value="${cfg.standby_special_holiday_rate}"/></div>
             </div>
             <div class="field-row">
-              <div class="field"><label>${es ? "Salario base anual (€)" : "Base annual salary (€)"}</label><input id="cfg-base" type="number" step="100" min="1" value="${cfg.base_annual_salary}"/></div>
-              <div class="field"><label>${es ? "Horas convenio/año" : "Annual hours"}</label><input id="cfg-hrs" type="number" step="1" min="1" value="${cfg.annual_convention_hours}"/></div>
-              <div class="field"><label>${es ? "Mult. extra L-S" : "OT mult. L-S"}</label><input id="cfg-m-wd" type="number" step="0.05" min="1" value="${cfg.overtime_weekday_multiplier}"/></div>
-              <div class="field"><label>${es ? "Mult. extra Festivo" : "OT mult. Hol"}</label><input id="cfg-m-hol" type="number" step="0.05" min="1" value="${cfg.overtime_holiday_multiplier}"/></div>
+              <div class="field"><label>${es ? "Salario base anual (€)" : "Base annual salary (€)"}</label><input id="cfg-base" type="number" step="0.01" min="1" value="${cfg.base_annual_salary}"/></div>
+              <div class="field"><label>${es ? "Horas convenio/año" : "Annual hours"}</label><input id="cfg-hrs" type="number" step="0.01" min="1" value="${cfg.annual_convention_hours}"/></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label>${es ? "Mult. extra L-V" : "OT mult. Mon-Fri"}</label><input id="cfg-m-wd" type="number" step="0.01" min="1" value="${cfg.overtime_weekday_multiplier}"/></div>
+              <div class="field"><label>${es ? "Mult. extra Sábado" : "OT mult. Sat"}</label><input id="cfg-m-sat" type="number" step="0.01" min="1" value="${cfg.overtime_saturday_multiplier ?? cfg.overtime_weekday_multiplier}"/></div>
+              <div class="field"><label>${es ? "Mult. extra Festivo y Domingo" : "OT mult. Sun & Holiday"}</label><input id="cfg-m-hol" type="number" step="0.01" min="1" value="${cfg.overtime_holiday_multiplier}"/></div>
             </div>
             <button class="btn btn-primary btn-sm" type="submit">💾 ${es ? "Guardar tarifas" : "Save rates"}</button>
           </form>
@@ -1134,6 +1155,16 @@ function renderApp() {
       render();
     };
   }
+  const cfgModeSel = document.getElementById("cfg-mode");
+  if (cfgModeSel) {
+    cfgModeSel.onchange = () => {
+      const u = cfgModeSel.value === "hourly" ? "€/h" : (es ? "€/día" : "€/day");
+      document.getElementById("lbl-st-wd").textContent = `${es ? "Guardia L-V" : "Weekday"} (${u})`;
+      document.getElementById("lbl-st-sat").textContent = `${es ? "Guardia Sábado" : "Saturday"} (${u})`;
+      document.getElementById("lbl-st-hol").textContent = `${es ? "Dom / Festivo" : "Sun / Hol"} (${u})`;
+      document.getElementById("lbl-st-sp").textContent = `${es ? "25-Dic / 1-Ene" : "Dec 25 / Jan 1"} (${u})`;
+    };
+  }
   const ocCfgForm = document.getElementById("oc-cfg-form");
   if (ocCfgForm) {
     ocCfgForm.onsubmit = async (e) => {
@@ -1145,8 +1176,10 @@ function renderApp() {
             base_annual_salary: document.getElementById("cfg-base").value,
             annual_convention_hours: document.getElementById("cfg-hrs").value,
             overtime_weekday_multiplier: document.getElementById("cfg-m-wd").value,
+            overtime_saturday_multiplier: document.getElementById("cfg-m-sat").value,
             overtime_holiday_multiplier: document.getElementById("cfg-m-hol").value,
-            standby_hourly_rate: document.getElementById("cfg-st-hr").value,
+            standby_billing_mode: document.getElementById("cfg-mode").value,
+            standby_hourly_rate: "0.00",
             standby_weekday_rate: document.getElementById("cfg-st-wd").value,
             standby_saturday_rate: document.getElementById("cfg-st-sat").value,
             standby_sunday_holiday_rate: document.getElementById("cfg-st-hol").value,
