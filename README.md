@@ -9,7 +9,16 @@
 
 Plataforma **SaaS multi-tenant** para el análisis seguro de **nóminas españolas en PDF**: cálculo de IRPF y Seguridad Social, control de guardias y horas extra, plan de pensiones y preparación de la Renta.
 
-> **Probar sin registro:** abre [app.fiscaltracker.es](https://app.fiscaltracker.es) y pulsa el botón de **Demo** (sesión de solo lectura con datos sintéticos).
+> 🚀 **[Probar Demo Interactiva en 1 clic (sin registro)](https://app.fiscaltracker.es/?demo=1)** — Sesión sandbox en memoria precargada con nóminas (2 pagadores), guardias con discrepancia y plan de pensiones. Activa el botón **👁️ Modo Privacidad** en la esquina superior derecha para difuminar importes al instante.
+
+---
+
+## 📸 Capturas de Pantalla *(optimizadas para LinkedIn & móvil)*
+
+| Vista Escritorio (Dashboard + Gráficos) | Vista Móvil (PWA `100dvh` + Modo Privacidad) |
+| :---: | :---: |
+| *<!-- Añade aquí: ![Dashboard](docs/screenshots/desktop-dashboard.png) -->* | *<!-- Añade aquí: ![Móvil PWA](docs/screenshots/mobile-pwa.png) -->* |
+| Gráficos mensuales SVG, Donut YTD, Semáforo de Retención y Simulador «Qué pasa si…» | Login sin scroll (`100dvh`), barra inferior móvil y difuminado instantáneo **👁️** |
 
 ---
 
@@ -17,14 +26,14 @@ Plataforma **SaaS multi-tenant** para el análisis seguro de **nóminas español
 
 | Módulo | Funcionalidad |
 | :--- | :--- |
-| **📊 Dashboard** | KPIs YTD, desglose mensual (neto, IRPF, SS), distribución acumulada, comparativa interanual y tabla mes a mes. |
-| **📄 Nóminas** | Extracción con `pdfplumber` (Sage, A3Nom, Meta4, Workday…), subida masiva, edición y alta manual. Extrae CIF de empresa y conceptos exentos/variables. |
-| **🧮 Motor fiscal** | Escala estatal + autonómica, Ley Beckham, mínimos familiares, retribución flexible (Art. 42), alerta de segundo pagador por CIF, simulador y comparador de ofertas. |
-| **⏱️ Guardias y horas extra** | Tarifas por usuario, turnos con corte de medianoche, festivos nacionales/autonómicos, importación `.ics`, conciliación contra la nómina y borrador de reclamación a RRHH. |
+| **📊 Dashboard** | KPIs YTD y medias mensuales, desglose mensual, donut YTD, comparativa interanual, Semáforo IRPF, Ajuste Modelo 145, simulador «Qué pasa si…» y tabla mes a mes. |
+| **📄 Nóminas** | Subida masiva drag & drop con `pdfplumber` (Sage, A3Nom, Meta4, Workday…), visor rápido modal, edición, borrado, alta manual e interruptor de Paga Extra sin distorsión anual. |
+| **🧮 Motor fiscal** | Escala estatal + autonómica, Ley Beckham, mínimos familiares, retribución flexible (Art. 42), alerta de segundo pagador por CIF y comparador de ofertas. |
+| **⏱️ Guardias y horas extra** | Tarifa horaria y diaria por día/festivo español, importación `.ics` con validación, horas extra/intervenciones, conciliación frente a nómina y borrador de reclamación RRHH. |
 | **🏦 Plan de pensiones** | Aportaciones por ejercicio (alta, edición y borrado), límites legales y ahorro fiscal estimado. |
 | **📑 Informes** | PDF con casillas del Modelo 100 y Excel `.xlsx` multi-hoja «listo para la Renta». |
-| **🔐 Seguridad** | Cifrado de campos en reposo (MultiFernet), índice ciego HMAC para el NIF, sesiones revocables, cookies `HttpOnly`, 2FA TOTP, Passkeys (WebAuthn), cabeceras HTTP de seguridad, validación de PDF y RLS forzado en PostgreSQL. |
-| **🛡️ RGPD** | Exportación portable JSON (Art. 20), derecho al olvido (Art. 17) y panel de administración con datos minimizados. |
+| **🔐 Seguridad** | Cifrado MultiFernet en reposo, índice ciego HMAC para el NIF, sesiones revocables, cookies `HttpOnly`, 2FA TOTP, rate limiting persistente, magic-bytes PDF/`.ics` y RLS forzado. |
+| **🛡️ RGPD** | Exportación portable JSON (Art. 20), derecho al olvido (Art. 17) y panel admin con buscador y filtros de auditoría sin PII. |
 | **💳 Monetización** | Webhook de LemonSqueezy y `FeatureGate` preparados; desactivados con `BILLING_ENABLED=false`. |
 
 ---
@@ -80,7 +89,7 @@ flowchart TB
 ├── .github/workflows/   # ci.yml (Ruff + Mypy strict + Pytest) · keepalive.yml
 ├── docker/              # Dockerfile (multi-stage, no-root) y docker-compose.yml
 ├── landing/             # Landing SEO estática bilingüe + páginas de privacidad
-├── migrations/          # 001–005: esquema, RGPD, RLS, Beckham, plataforma comercial
+├── migrations/          # 001–006: esquema, RGPD, RLS, Beckham, comercial y tarifa horaria
 ├── pwa/                 # Frontend PWA (index.html, css/, js/, sw.js, manifest)
 ├── src/
 │   ├── api/             # FastAPI: main.py (rutas) y deps.py (auth/repos)

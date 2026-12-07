@@ -345,7 +345,13 @@ def compute_fiscal_summary(
     net_work_income_pre_reductions = _quantize(total_gross - total_ss)
 
     regular_payrolls = [p for p in year_payrolls if not p.is_extra_pay]
-    extra_payrolls = [p for p in year_payrolls if p.is_extra_pay]
+    regular_months_set = {p.month for p in regular_payrolls}
+    standalone_extras = [
+        p for p in year_payrolls if p.is_extra_pay and p.month in regular_months_set
+    ]
+    combined_extras = [
+        p for p in year_payrolls if p.is_extra_pay and p.month not in regular_months_set
+    ]
     distinct_months = len({p.month for p in year_payrolls})
 
     # Annualize YTD figures cleanly depending on 12 vs 14 payment structure
@@ -354,58 +360,66 @@ def compute_fiscal_summary(
         projected_annual_ss = total_ss
         projected_annual_irpf = total_irpf
     else:
-        regular_months = len({p.month for p in regular_payrolls}) or distinct_months
-        reg_gross = sum((p.gross_salary for p in regular_payrolls), Decimal("0.00"))
-        reg_ss = sum((p.ss_contribution for p in regular_payrolls), Decimal("0.00"))
-        reg_irpf = sum((p.irpf_amount for p in regular_payrolls), Decimal("0.00"))
-
         if regular_payrolls:
-            scale_regular = Decimal("12") / Decimal(regular_months)
-            proj_reg_gross = reg_gross * scale_regular
-            proj_reg_ss = reg_ss * scale_regular
-            proj_reg_irpf = reg_irpf * scale_regular
+            reg_months = Decimal(len(regular_months_set))
+            avg_reg_gross = (
+                sum((p.gross_salary for p in regular_payrolls), Decimal("0.00")) / reg_months
+            )
+            avg_reg_ss = (
+                sum((p.ss_contribution for p in regular_payrolls), Decimal("0.00")) / reg_months
+            )
+            avg_reg_irpf = (
+                sum((p.irpf_amount for p in regular_payrolls), Decimal("0.00")) / reg_months
+            )
         else:
-            scale_all = Decimal("12") / Decimal(distinct_months)
-            proj_reg_gross = total_gross * scale_all
-            proj_reg_ss = total_ss * scale_all
-            proj_reg_irpf = total_irpf * scale_all
+            # Combined monthly+extra payslips only: split 50/50 gross/IRPF to avoid doubling
+            comb_n = Decimal(len(combined_extras) or 1)
+            avg_reg_gross = (
+                sum((p.gross_salary for p in combined_extras), Decimal("0.00")) / comb_n
+            ) / Decimal("2")
+            avg_reg_ss = sum((p.ss_contribution for p in combined_extras), Decimal("0.00")) / comb_n
+            avg_reg_irpf = (
+                sum((p.irpf_amount for p in combined_extras), Decimal("0.00")) / comb_n
+            ) / Decimal("2")
+
+        proj_reg_gross = avg_reg_gross * Decimal("12")
+        proj_reg_ss = avg_reg_ss * Decimal("12")
+        proj_reg_irpf = avg_reg_irpf * Decimal("12")
+
+        actual_extra_gross = sum((p.gross_salary for p in standalone_extras), Decimal("0.00"))
+        actual_extra_ss = sum((p.ss_contribution for p in standalone_extras), Decimal("0.00"))
+        actual_extra_irpf = sum((p.irpf_amount for p in standalone_extras), Decimal("0.00"))
+        for p in combined_extras:
+            actual_extra_gross += max(Decimal("0.00"), p.gross_salary - avg_reg_gross)
+            actual_extra_ss += max(Decimal("0.00"), p.ss_contribution - avg_reg_ss)
+            actual_extra_irpf += max(Decimal("0.00"), p.irpf_amount - avg_reg_irpf)
+
+        recorded_extras = len(standalone_extras) + len(combined_extras)
 
         if annual_payments == 14:
             target_extras = 2
-            recorded_extras = len(extra_payrolls)
             if recorded_extras >= target_extras:
-                proj_extra_gross = sum((p.gross_salary for p in extra_payrolls), Decimal("0.00"))
-                proj_extra_ss = sum((p.ss_contribution for p in extra_payrolls), Decimal("0.00"))
-                proj_extra_irpf = sum((p.irpf_amount for p in extra_payrolls), Decimal("0.00"))
+                proj_extra_gross = actual_extra_gross
+                proj_extra_ss = actual_extra_ss
+                proj_extra_irpf = actual_extra_irpf
             elif recorded_extras > 0:
                 extra_factor = Decimal(target_extras) / Decimal(recorded_extras)
-                proj_extra_gross = (
-                    sum((p.gross_salary for p in extra_payrolls), Decimal("0.00")) * extra_factor
-                )
-                proj_extra_ss = (
-                    sum((p.ss_contribution for p in extra_payrolls), Decimal("0.00")) * extra_factor
-                )
-                proj_extra_irpf = (
-                    sum((p.irpf_amount for p in extra_payrolls), Decimal("0.00")) * extra_factor
-                )
+                proj_extra_gross = actual_extra_gross * extra_factor
+                proj_extra_ss = actual_extra_ss * extra_factor
+                proj_extra_irpf = actual_extra_irpf * extra_factor
             else:
                 # Estimate 2 extra pays from avg monthly gross/IRPF (SS prorated in Spain)
-                avg_monthly_gross = proj_reg_gross / Decimal("12")
-                avg_monthly_irpf = proj_reg_irpf / Decimal("12")
-                proj_extra_gross = avg_monthly_gross * Decimal("2")
+                proj_extra_gross = avg_reg_gross * Decimal("2")
                 proj_extra_ss = Decimal("0.00")
-                proj_extra_irpf = avg_monthly_irpf * Decimal("2")
+                proj_extra_irpf = avg_reg_irpf * Decimal("2")
 
             projected_annual_gross = _quantize(proj_reg_gross + proj_extra_gross)
             projected_annual_ss = _quantize(proj_reg_ss + proj_extra_ss)
             projected_annual_irpf = _quantize(proj_reg_irpf + proj_extra_irpf)
         else:
-            extra_gross = sum((p.gross_salary for p in extra_payrolls), Decimal("0.00"))
-            extra_ss = sum((p.ss_contribution for p in extra_payrolls), Decimal("0.00"))
-            extra_irpf = sum((p.irpf_amount for p in extra_payrolls), Decimal("0.00"))
-            projected_annual_gross = _quantize(proj_reg_gross + extra_gross)
-            projected_annual_ss = _quantize(proj_reg_ss + extra_ss)
-            projected_annual_irpf = _quantize(proj_reg_irpf + extra_irpf)
+            projected_annual_gross = _quantize(proj_reg_gross + actual_extra_gross)
+            projected_annual_ss = _quantize(proj_reg_ss + actual_extra_ss)
+            projected_annual_irpf = _quantize(proj_reg_irpf + actual_extra_irpf)
 
     total_flexible_exempt = _quantize(
         sum((p.flexible_exempt_amount for p in year_payrolls), Decimal("0.00"))

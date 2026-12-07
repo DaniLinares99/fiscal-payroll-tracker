@@ -408,6 +408,39 @@ class UserRepository:
             session.flush()
             return UserProfileRead.model_validate(user)
 
+    def check_rate_limit(self, scope_key: str) -> None:
+        """Raise RateLimitError if scope_key exceeded the sliding-window attempt budget."""
+        self._rate_limiter.check_allowed(scope_key)
+
+    def record_rate_limit_failure(self, scope_key: str) -> None:
+        """Record a failed attempt against scope_key."""
+        self._rate_limiter.record_failure(scope_key)
+
+    def reset_rate_limit(self, scope_key: str) -> None:
+        """Clear failures for scope_key after successful verification."""
+        self._rate_limiter.record_success(scope_key)
+
+    def change_password(self, user_id: UUID, current_password: str, new_password: str) -> None:
+        """Verify current password, rotate to scrypt hash of new_password, and revoke sessions."""
+        new_hash = hash_password(new_password)
+        with self._db.session(tenant_user_id=user_id) as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
+            if user is None:
+                raise AuthenticationError("Usuario no encontrado.")
+            if not verify_password(current_password, user.password_hash):
+                raise AuthenticationError("La contraseña actual es incorrecta.")
+            user.password_hash = new_hash
+            session.add(
+                AuditLog(
+                    actor_user_id=user_id,
+                    action="PASSWORD_CHANGED",
+                    target_user_id=user_id,
+                    details="User rotated password from security settings",
+                )
+            )
+            session.flush()
+        self.revoke_all_sessions(user_id)
+
     def delete_own_account(self, user_id: UUID) -> None:
         """Permanently erase a user's own account and cascaded payrolls (Art. 17 RGPD)."""
         with self._db.session(tenant_user_id=user_id) as session:

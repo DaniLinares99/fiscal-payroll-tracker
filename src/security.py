@@ -411,6 +411,19 @@ def validate_pdf_upload(raw_bytes: bytes, *, max_bytes: int = 10 * 1024 * 1024) 
         raise SecurityError("Archivo rechazado: no tiene cabecera PDF válida (%PDF-).")
 
 
+def validate_ics_upload(raw_bytes: bytes, *, max_bytes: int = 5 * 1024 * 1024) -> None:
+    """Verify iCalendar magic header (BEGIN:VCALENDAR) and size bounds."""
+    if not raw_bytes:
+        raise SecurityError("El archivo .ics está vacío.")
+    if len(raw_bytes) > max_bytes:
+        raise SecurityError(
+            f"El archivo .ics supera el tamaño máximo permitido ({max_bytes // (1024 * 1024)} MB)."
+        )
+    text_head = raw_bytes.lstrip()[:256].decode("utf-8", errors="ignore").upper()
+    if "BEGIN:VCALENDAR" not in text_head:
+        raise SecurityError("Archivo rechazado: no tiene cabecera iCalendar válida (VCALENDAR).")
+
+
 def create_email_verification_token(
     user_id: UUID,
     email: str,

@@ -243,6 +243,9 @@ class OnCallRateConfig(Base):
     standby_weekday_rate: Mapped[Decimal] = mapped_column(
         Numeric(8, 2), nullable=False, default=Decimal("30.00")
     )
+    standby_hourly_rate: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), nullable=False, default=Decimal("0.00")
+    )
     standby_saturday_rate: Mapped[Decimal] = mapped_column(
         Numeric(8, 2), nullable=False, default=Decimal("45.00")
     )

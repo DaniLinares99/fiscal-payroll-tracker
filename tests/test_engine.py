@@ -258,3 +258,23 @@ def test_dependents_reduce_estimated_liability() -> None:
     assert with_kids < base
     assert compute_personal_and_family_minimum(0) == Decimal("5550.00")
     assert compute_personal_and_family_minimum(2) == Decimal("10650.00")
+
+
+def test_combined_extra_pay_does_not_inflate_projection() -> None:
+    regular_jan_to_may = [
+        _make_payroll(month=m, year=2026, gross="3000.00", ss="190.00", irpf_amount="600.00")
+        for m in range(1, 6)
+    ]
+    june_combined = _make_payroll(
+        month=6,
+        year=2026,
+        gross="6000.00",
+        ss="190.00",
+        irpf_amount="1200.00",
+        is_extra_pay=True,
+    )
+    summary = compute_fiscal_summary(
+        [*regular_jan_to_may, june_combined], year=2026, annual_payments=14
+    )
+    assert summary.projected_annual_gross == Decimal("42000.00")
+    assert summary.projected_annual_irpf_withheld == Decimal("8400.00")

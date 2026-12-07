@@ -601,3 +601,96 @@ def test_fastapi_email_verification_and_password_reset_flow(
     deps.get_db_manager().dispose()
     get_settings.cache_clear()
     deps.get_db_manager.cache_clear()
+
+
+def test_oncall_standby_hourly_rate_and_ics_validation() -> None:
+    from src.security import SecurityError, validate_ics_upload
+
+    uid = uuid4()
+    cfg = RateConfigSchema(standby_hourly_rate=Decimal("4.50"))
+    sh = ShiftReadSchema(
+        id=uuid4(),
+        user_id=uid,
+        starts_at=datetime(2026, 11, 6, 18, 0, tzinfo=UTC),
+        ends_at=datetime(2026, 11, 6, 22, 0, tzinfo=UTC),
+        shift_type="standby",
+        source="manual",
+        external_uid="",
+        notes="",
+    )
+    audit = compute_monthly_oncall_audit(
+        year=2026, month=11, config=cfg, shifts=[sh], callouts=[], payrolls=[]
+    )
+    assert audit.theoretical_standby_eur == Decimal("18.00")
+
+    with pytest.raises(SecurityError):
+        validate_ics_upload(b"NOT A CALENDAR FILE")
+    validate_ics_upload(b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR")
+
+
+def test_change_password_ics_export_and_spa_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "hardening.db"
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-hardening-secret-key-at-least-32-bytes!!")
+    monkeypatch.setenv("REQUIRE_EMAIL_VERIFICATION", "false")
+
+    from src.api import deps
+    from src.config import get_settings
+
+    get_settings.cache_clear()
+    deps.get_db_manager.cache_clear()
+    client = TestClient(create_app())
+
+    r_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "hardening@empresa.es",
+            "password": "FirstPassword123!",
+            "full_name": "Hardening User",
+            "nif": "12345678Z",
+            "annual_payments": 12,
+            "autonomous_region": "Madrid",
+        },
+    )
+    assert r_reg.status_code == 200
+
+    # Reject forged .ics upload without BEGIN:VCALENDAR
+    r_bad_ics = client.post(
+        "/api/v1/oncall/import-ics",
+        files={"file": ("evil.ics", b"#!/bin/sh\nrm -rf /", "text/calendar")},
+    )
+    assert r_bad_ics.status_code == 400
+
+    # Art. 20 GDPR export includes oncall bundle
+    r_exp = client.get("/api/v1/fiscal/export.json")
+    assert r_exp.status_code == 200
+    assert "oncall" in r_exp.json()
+
+    # Change password succeeds and works on re-login
+    r_chg = client.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": "FirstPassword123!", "new_password": "RotatedPassword456!"},
+    )
+    assert r_chg.status_code == 200
+    assert client.post("/api/v1/auth/logout").status_code == 200
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": "hardening@empresa.es", "password": "RotatedPassword456!"},
+        ).status_code
+        == 200
+    )
+
+    # SPA refresh fallback serves HTML on app sub-routes and 404 JSON on unknown /api/*
+    r_spa = client.get("/dashboard")
+    assert r_spa.status_code == 200
+    assert "FiscalTracker" in r_spa.text
+    assert r_spa.headers.get("cache-control") == "no-store"
+    assert client.get("/api/v1/does-not-exist").status_code == 404
+
+    deps.get_db_manager().dispose()
+    get_settings.cache_clear()
+    deps.get_db_manager.cache_clear()

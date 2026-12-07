@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import hashlib
 import json
@@ -30,19 +29,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
-from webauthn import (
-    generate_authentication_options,
-    generate_registration_options,
-    options_to_json,
-    verify_authentication_response,
-    verify_registration_response,
-)
-from webauthn.helpers.structs import (
-    AuthenticatorSelectionCriteria,
-    ResidentKeyRequirement,
-    UserVerificationRequirement,
-)
 
 from src.api.deps import (
     SESSION_COOKIE_NAME,
@@ -50,7 +36,6 @@ from src.api.deps import (
     get_admin_context,
     get_admin_repo,
     get_auth_context,
-    get_db_manager,
     get_feature_gate,
     get_oncall_repo,
     get_payroll_repo,
@@ -77,7 +62,6 @@ from src.models import (
     PayrollUpdate,
     UserProfileRead,
     UserRegisterSchema,
-    WebAuthnCredential,
 )
 from src.oncall import (
     CalloutCreateSchema,
@@ -109,11 +93,10 @@ from src.security import (
     create_mfa_challenge_token,
     decode_mfa_challenge_token,
     mask_nif,
+    validate_ics_upload,
     validate_pdf_upload,
     verify_document_nif_ownership,
 )
-
-_WEBAUTHN_CHALLENGES: dict[str, bytes] = {}
 
 
 class TokenRequest(BaseModel):
@@ -164,18 +147,9 @@ class OfferCompareRequest(BaseModel):
     offer_annual_gross: Decimal = Field(gt=Decimal("0"))
 
 
-class PasskeyRegisterVerifyRequest(BaseModel):
-    credential_json: dict[str, Any]
-    device_name: str = Field(default="Dispositivo", max_length=100)
-
-
-class PasskeyLoginOptionsRequest(BaseModel):
-    email: EmailStr
-
-
-class PasskeyLoginVerifyRequest(BaseModel):
-    email: EmailStr
-    credential_json: dict[str, Any]
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 def _set_session_cookie(response: Response, token: str) -> None:
@@ -197,27 +171,40 @@ def _user_agent_hash(request: Request) -> str:
 
 
 def create_app() -> FastAPI:
+    cfg = get_settings()
+    is_prod = cfg.app_env == "production"
     app = FastAPI(
         title="FiscalTracker API",
         version="2.0.0",
-        docs_url="/api/docs",
-        openapi_url="/api/openapi.json",
+        docs_url=None if is_prod else "/api/docs",
+        redoc_url=None,
+        openapi_url=None if is_prod else "/api/openapi.json",
     )
+
+    cors_origins = [
+        "https://fiscaltracker.es",
+        "https://www.fiscaltracker.es",
+        "https://app.fiscaltracker.es",
+    ]
+    if not is_prod:
+        cors_origins.extend(
+            ["http://localhost:8000", "http://127.0.0.1:8000", "http://localhost:5173"]
+        )
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "https://fiscaltracker.es",
-            "https://www.fiscaltracker.es",
-            "https://app.fiscaltracker.es",
-            "http://localhost:8000",
-            "http://127.0.0.1:8000",
-            "http://localhost:5173",
-        ],
+        allow_origins=cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Error interno del servidor."},
+        )
 
     @app.middleware("http")
     async def add_security_headers(
@@ -256,10 +243,19 @@ def create_app() -> FastAPI:
         response: Response,
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, Any]:
+        client_ip = request.client.host if request.client else "unknown"
+        reg_scope = f"reg:{client_ip}"
         try:
+            user_repo.check_rate_limit(reg_scope)
             result = user_repo.register_user(payload)
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
         except (NIFValidationError, DuplicateRecordError, SecurityError) as exc:
+            user_repo.record_rate_limit_failure(reg_scope)
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        user_repo.record_rate_limit_failure(reg_scope)
 
         if result.requires_verification and result.verification_token:
             with contextlib.suppress(EmailDeliveryError):
@@ -333,6 +329,14 @@ def create_app() -> FastAPI:
         payload: EmailOnlyRequest,
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, bool]:
+        scope = f"resend:{str(payload.email).lower().strip()}"
+        try:
+            user_repo.check_rate_limit(scope)
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
+        user_repo.record_rate_limit_failure(scope)
         # Anti-enumeration: always answer ok, whether or not the account exists.
         with contextlib.suppress(SecurityError, EmailDeliveryError):
             profile, token = user_repo.create_resend_verification_token(str(payload.email))
@@ -348,6 +352,14 @@ def create_app() -> FastAPI:
         payload: EmailOnlyRequest,
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, bool]:
+        scope = f"forgot:{str(payload.email).lower().strip()}"
+        try:
+            user_repo.check_rate_limit(scope)
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
+        user_repo.record_rate_limit_failure(scope)
         with contextlib.suppress(SecurityError, EmailDeliveryError):
             issued = user_repo.create_password_reset_request(str(payload.email))
             if issued is not None:
@@ -380,10 +392,22 @@ def create_app() -> FastAPI:
     ) -> dict[str, Any]:
         try:
             user_id, _ = decode_mfa_challenge_token(payload.mfa_token, settings=get_settings())
-            profile = user_repo.verify_totp_or_recovery(user_id, payload.code)
         except AuthenticationError as exc:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 
+        mfa_scope = f"2fa:{user_id}"
+        try:
+            user_repo.check_rate_limit(mfa_scope)
+            profile = user_repo.verify_totp_or_recovery(user_id, payload.code)
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
+        except AuthenticationError as exc:
+            user_repo.record_rate_limit_failure(mfa_scope)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+
+        user_repo.reset_rate_limit(mfa_scope)
         token, _ = user_repo.issue_session(profile, user_agent_hash=_user_agent_hash(request))
         _set_session_cookie(response, token)
         return {"access_token": token, "user": profile.model_dump(mode="json")}
@@ -465,6 +489,24 @@ def create_app() -> FastAPI:
         except (NIFValidationError, DuplicateRecordError, SecurityError) as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    @app.post("/api/v1/auth/change-password")
+    def change_password(
+        payload: ChangePasswordRequest,
+        request: Request,
+        response: Response,
+        ctx: AuthContext = Depends(get_auth_context),
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, bool]:
+        try:
+            user_repo.change_password(
+                ctx.user.user_id, payload.current_password, payload.new_password
+            )
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        token, _ = user_repo.issue_session(ctx.user, user_agent_hash=_user_agent_hash(request))
+        _set_session_cookie(response, token)
+        return {"changed": True}
+
     @app.delete("/api/v1/auth/me")
     def delete_own_account(
         response: Response,
@@ -474,106 +516,6 @@ def create_app() -> FastAPI:
         user_repo.delete_own_account(ctx.user.user_id)
         response.delete_cookie(SESSION_COOKIE_NAME, path="/")
         return {"deleted": True}
-
-    # ==========================================================================
-    # WebAuthn / Passkeys (FaceID / TouchID / Windows Hello)
-    # ==========================================================================
-    @app.post("/api/v1/auth/passkeys/register/options")
-    def passkey_register_options(ctx: AuthContext = Depends(get_auth_context)) -> JSONResponse:
-        cfg = get_settings()
-        options = generate_registration_options(
-            rp_id=cfg.webauthn_rp_id,
-            rp_name=cfg.webauthn_rp_name,
-            user_id=ctx.user.user_id.bytes,
-            user_name=str(ctx.user.email),
-            user_display_name=ctx.user.full_name,
-            authenticator_selection=AuthenticatorSelectionCriteria(
-                resident_key=ResidentKeyRequirement.PREFERRED,
-                user_verification=UserVerificationRequirement.PREFERRED,
-            ),
-        )
-        _WEBAUTHN_CHALLENGES[str(ctx.user.user_id)] = options.challenge
-        return JSONResponse(content=json.loads(options_to_json(options)))
-
-    @app.post("/api/v1/auth/passkeys/register/verify")
-    def passkey_register_verify(
-        payload: PasskeyRegisterVerifyRequest,
-        ctx: AuthContext = Depends(get_auth_context),
-    ) -> dict[str, bool]:
-        cfg = get_settings()
-        expected_challenge = _WEBAUTHN_CHALLENGES.pop(str(ctx.user.user_id), None)
-        if not expected_challenge:
-            raise HTTPException(status_code=400, detail="Desafío WebAuthn expirado.")
-        verified = verify_registration_response(
-            credential=payload.credential_json,
-            expected_challenge=expected_challenge,
-            expected_rp_id=cfg.webauthn_rp_id,
-            expected_origin=cfg.webauthn_origin,
-        )
-        db = get_db_manager()
-        with db.session(tenant_user_id=ctx.user.user_id) as session:
-            session.add(
-                WebAuthnCredential(
-                    user_id=ctx.user.user_id,
-                    credential_id=base64.urlsafe_b64encode(verified.credential_id).decode("ascii"),
-                    public_key=base64.urlsafe_b64encode(verified.credential_public_key).decode(
-                        "ascii"
-                    ),
-                    sign_count=verified.sign_count,
-                    device_name=payload.device_name[:100],
-                )
-            )
-        return {"registered": True}
-
-    @app.post("/api/v1/auth/passkeys/login/options")
-    def passkey_login_options(payload: PasskeyLoginOptionsRequest) -> JSONResponse:
-        cfg = get_settings()
-        options = generate_authentication_options(
-            rp_id=cfg.webauthn_rp_id,
-            user_verification=UserVerificationRequirement.PREFERRED,
-        )
-        _WEBAUTHN_CHALLENGES[str(payload.email).lower().strip()] = options.challenge
-        return JSONResponse(content=json.loads(options_to_json(options)))
-
-    @app.post("/api/v1/auth/passkeys/login/verify")
-    def passkey_login_verify(
-        payload: PasskeyLoginVerifyRequest,
-        request: Request,
-        response: Response,
-        user_repo: UserRepository = Depends(get_user_repo),
-    ) -> dict[str, Any]:
-        cfg = get_settings()
-        key = str(payload.email).lower().strip()
-        expected_challenge = _WEBAUTHN_CHALLENGES.pop(key, None)
-        if not expected_challenge:
-            raise HTTPException(status_code=400, detail="Desafío WebAuthn expirado.")
-
-        cred_id = str(payload.credential_json.get("id", ""))
-        db = get_db_manager()
-        with db.session() as session:
-            cred = session.scalar(
-                select(WebAuthnCredential).where(WebAuthnCredential.credential_id == cred_id)
-            )
-            if cred is None:
-                raise HTTPException(status_code=401, detail="Passkey no reconocida.")
-            verified = verify_authentication_response(
-                credential=payload.credential_json,
-                expected_challenge=expected_challenge,
-                expected_rp_id=cfg.webauthn_rp_id,
-                expected_origin=cfg.webauthn_origin,
-                credential_public_key=base64.urlsafe_b64decode(cred.public_key.encode("ascii")),
-                credential_current_sign_count=cred.sign_count,
-            )
-            cred.sign_count = verified.new_sign_count
-            cred.last_used_at = datetime.now(UTC)
-            user_id = cred.user_id
-
-        profile = user_repo.get_by_id(user_id)
-        if profile is None:
-            raise HTTPException(status_code=401, detail="Cuenta no encontrada.")
-        token, _ = user_repo.issue_session(profile, user_agent_hash=_user_agent_hash(request))
-        _set_session_cookie(response, token)
-        return {"access_token": token, "user": profile.model_dump(mode="json")}
 
     # ==========================================================================
     # Demo 2.0 Sandbox (Read-Only, In-Memory, Zero DB Writes)
@@ -794,6 +736,16 @@ def create_app() -> FastAPI:
                 "remaining_individual_margin": str(pension_summary.remaining_individual_margin),
                 "estimated_tax_savings_eur": str(pension_summary.estimated_tax_savings_eur),
             },
+            "yearly_history": [
+                {"year": year - 1, "gross": "41200.00", "net": "30150.00", "irpf": "8410.00"},
+                {
+                    "year": year,
+                    "gross": str(summary.total_gross),
+                    "net": str(summary.total_net),
+                    "irpf": str(summary.total_irpf),
+                },
+            ],
+            "oncall_config": RateConfigSchema().model_dump(mode="json"),
             "oncall_audit": {
                 "year": oncall_audit.year,
                 "month": oncall_audit.month,
@@ -1064,14 +1016,23 @@ def create_app() -> FastAPI:
         ctx: AuthContext = Depends(get_auth_context),
         payroll_repo: PayrollRepository = Depends(get_payroll_repo),
         pension_repo: PensionRepository = Depends(get_pension_repo),
+        oncall_repo: OnCallRepository = Depends(get_oncall_repo),
     ) -> Response:
         payrolls = payroll_repo.list_for_user(ctx.user.user_id)
         pensions = pension_repo.list_for_user(ctx.user.user_id)
+        oncall_cfg = oncall_repo.get_or_default_config(ctx.user.user_id)
+        shifts = oncall_repo.list_shifts(ctx.user.user_id)
+        callouts = oncall_repo.list_callouts(ctx.user.user_id)
         bundle = {
             "exported_at_utc": datetime.now(UTC).isoformat(),
             "profile": ctx.user.model_dump(mode="json"),
             "payrolls": [p.model_dump(mode="json") for p in payrolls],
             "pensions": [c.model_dump(mode="json") for c in pensions],
+            "oncall": {
+                "config": oncall_cfg.model_dump(mode="json"),
+                "shifts": [s.model_dump(mode="json") for s in shifts],
+                "callouts": [c.model_dump(mode="json") for c in callouts],
+            },
         }
         return Response(
             content=json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8"),
@@ -1147,8 +1108,10 @@ def create_app() -> FastAPI:
         oncall_repo: OnCallRepository = Depends(get_oncall_repo),
     ) -> dict[str, Any]:
         raw = await file.read()
-        if len(raw) > 5 * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="Archivo .ics demasiado grande (máx 5 MB).")
+        try:
+            validate_ics_upload(raw, max_bytes=5 * 1024 * 1024)
+        except SecurityError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         parsed_shifts = parse_ics_shifts(raw, keyword_filter=keyword_filter)
         created = [oncall_repo.create_shift(ctx.user.user_id, s) for s in parsed_shifts]
         return {
@@ -1337,15 +1300,40 @@ def create_app() -> FastAPI:
             )
         return {"status": "received"}
 
-    # Mount zero-build PWA frontend if present
+    # Mount zero-build PWA frontend with SPA fallback for refreshes
     pwa_dir = Path(__file__).resolve().parent.parent.parent / "pwa"
     if pwa_dir.is_dir():
 
         @app.get("/")
         def serve_pwa_root() -> FileResponse:
-            return FileResponse(pwa_dir / "index.html")
+            return FileResponse(pwa_dir / "index.html", headers={"Cache-Control": "no-store"})
 
-        app.mount("/", StaticFiles(directory=str(pwa_dir), html=True), name="pwa")
+        app.mount("/css", StaticFiles(directory=str(pwa_dir / "css")), name="pwa-css")
+        app.mount("/js", StaticFiles(directory=str(pwa_dir / "js")), name="pwa-js")
+
+        @app.get("/manifest.webmanifest")
+        def serve_manifest() -> FileResponse:
+            return FileResponse(
+                pwa_dir / "manifest.webmanifest", media_type="application/manifest+json"
+            )
+
+        @app.get("/sw.js")
+        def serve_sw() -> FileResponse:
+            return FileResponse(
+                pwa_dir / "sw.js",
+                media_type="application/javascript",
+                headers={"Cache-Control": "no-store"},
+            )
+
+        @app.get("/icon.svg")
+        def serve_icon() -> FileResponse:
+            return FileResponse(pwa_dir / "icon.svg", media_type="image/svg+xml")
+
+        @app.get("/{full_path:path}")
+        def serve_spa_fallback(full_path: str) -> FileResponse:
+            if full_path.startswith("api/"):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found.")
+            return FileResponse(pwa_dir / "index.html", headers={"Cache-Control": "no-store"})
 
     return app
 
