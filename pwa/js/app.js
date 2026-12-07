@@ -230,6 +230,124 @@ function renderAuth() {
   }
 }
 
+const MONTHS_ES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function monthLabel(p) {
+  const names = state.lang === "es" ? MONTHS_ES : MONTHS_EN;
+  return `${names[(p.month || 1) - 1]}${p.is_extra_pay ? " ★" : ""}`;
+}
+
+function sortedPayrolls() {
+  return [...state.payrolls].sort(
+    (a, b) => a.year - b.year || a.month - b.month || Number(a.is_extra_pay) - Number(b.is_extra_pay),
+  );
+}
+
+function shortEur(n) {
+  return n >= 1000 ? `${(n / 1000).toFixed(1).replace(".", ",")}k` : String(Math.round(n));
+}
+
+function groupedBarChart(labels, series, es) {
+  const W = 640, H = 260, L = 44, B = 34, T = 14, R = 8;
+  const max = Math.max(1, ...series.flatMap((s) => s.values));
+  const step = (W - L - R) / Math.max(labels.length, 1);
+  const bw = Math.max(3, Math.min(22, (step * 0.8) / series.length));
+  const y = (v) => T + (H - T - B) * (1 - v / max);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" style="width:100%;height:auto;">`;
+  for (let i = 0; i <= 4; i++) {
+    const v = (max * i) / 4;
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="rgba(148,163,184,0.16)"/>`;
+    svg += `<text x="${L - 6}" y="${y(v) + 4}" fill="#94A3B8" font-size="10" text-anchor="end">${shortEur(v)}</text>`;
+  }
+  labels.forEach((lab, i) => {
+    const x0 = L + i * step + (step - bw * series.length) / 2;
+    series.forEach((s, j) => {
+      const v = s.values[i] || 0;
+      svg += `<rect x="${x0 + j * bw}" y="${y(v)}" width="${bw - 1}" height="${H - B - y(v)}" rx="2" fill="${s.color}"><title>${s.name}: ${eur(v)}</title></rect>`;
+    });
+    svg += `<text x="${L + i * step + step / 2}" y="${H - 14}" fill="#94A3B8" font-size="10" text-anchor="middle">${lab}</text>`;
+  });
+  svg += "</svg>";
+  const legend = series
+    .map((s) => `<span style="display:inline-flex;align-items:center;gap:0.35rem;margin-right:0.9rem;font-size:0.8rem;color:var(--muted);"><i style="width:10px;height:10px;border-radius:2px;background:${s.color};display:inline-block;"></i>${s.name}</span>`)
+    .join("");
+  return `<div class="sensitive">${svg}</div><div style="margin-top:0.4rem;">${legend}</div>`;
+}
+
+function donutChart(parts) {
+  const total = parts.reduce((a, p) => a + p.value, 0) || 1;
+  const r = 70, c = 2 * Math.PI * r;
+  let offset = 0;
+  let svg = `<svg viewBox="0 0 200 200" role="img" style="width:100%;max-width:220px;height:auto;"><g transform="rotate(-90 100 100)">`;
+  parts.forEach((p) => {
+    const len = (p.value / total) * c;
+    svg += `<circle cx="100" cy="100" r="${r}" fill="none" stroke="${p.color}" stroke-width="28" stroke-dasharray="${len} ${c - len}" stroke-dashoffset="${-offset}"><title>${p.name}: ${eur(p.value)}</title></circle>`;
+    offset += len;
+  });
+  svg += "</g></svg>";
+  const legend = parts
+    .map((p) => `<div style="font-size:0.82rem;color:var(--muted);"><i style="width:10px;height:10px;border-radius:2px;background:${p.color};display:inline-block;margin-right:0.4rem;"></i>${p.name}: <strong class="sensitive" style="color:var(--text);">${((p.value / total) * 100).toFixed(1)}%</strong></div>`)
+    .join("");
+  return `<div style="display:flex;flex-direction:column;align-items:center;gap:0.6rem;"><div class="sensitive">${svg}</div>${legend}</div>`;
+}
+
+function dashboardCharts(es) {
+  const pays = sortedPayrolls();
+  if (!pays.length) return "";
+  const labels = pays.map(monthLabel);
+  const C = { net: "#10B981", irpf: "#EF4444", ss: "#3B82F6", gross: "#F59E0B" };
+  const num = (v) => Number(v || 0);
+  const tot = pays.reduce(
+    (a, p) => ({
+      gross: a.gross + num(p.gross_salary),
+      net: a.net + num(p.net_salary),
+      irpf: a.irpf + num(p.irpf_amount),
+      ss: a.ss + num(p.ss_contribution),
+    }),
+    { gross: 0, net: 0, irpf: 0, ss: 0 },
+  );
+  const monthly = groupedBarChart(
+    labels,
+    [
+      { name: es ? "Neto" : "Net", color: C.net, values: pays.map((p) => num(p.net_salary)) },
+      { name: "IRPF", color: C.irpf, values: pays.map((p) => num(p.irpf_amount)) },
+      { name: es ? "Seg. Social" : "Social Sec.", color: C.ss, values: pays.map((p) => num(p.ss_contribution)) },
+    ],
+    es,
+  );
+  const donut = donutChart([
+    { name: es ? "Neto" : "Net", color: C.net, value: tot.net },
+    { name: "IRPF", color: C.irpf, value: tot.irpf },
+    { name: es ? "Seg. Social" : "Social Sec.", color: C.ss, value: tot.ss },
+  ]);
+  const rows = pays
+    .map(
+      (p, i) => `<tr><td>${labels[i]}</td><td class="sensitive">${p.company_name}</td><td class="sensitive">${eur(p.gross_salary)}</td><td class="sensitive">${eur(p.net_salary)}</td><td class="sensitive">${eur(p.irpf_amount)}</td><td class="sensitive">${num(p.irpf_rate).toFixed(2)}%</td><td class="sensitive">${eur(p.ss_contribution)}</td></tr>`,
+    )
+    .join("");
+  const table = `<div style="overflow-x:auto;"><table><thead><tr><th>${es ? "Mes" : "Month"}</th><th>${es ? "Empresa" : "Company"}</th><th>${es ? "Bruto" : "Gross"}</th><th>${es ? "Neto" : "Net"}</th><th>IRPF</th><th>${es ? "Tipo" : "Rate"}</th><th>SS</th></tr></thead><tbody>${rows}</tbody><tfoot><tr style="font-weight:700;"><td colspan="2">YTD</td><td class="sensitive">${eur(tot.gross)}</td><td class="sensitive">${eur(tot.net)}</td><td class="sensitive">${eur(tot.irpf)}</td><td class="sensitive">${tot.gross ? ((tot.irpf / tot.gross) * 100).toFixed(2) : "0.00"}%</td><td class="sensitive">${eur(tot.ss)}</td></tr></tfoot></table></div>`;
+  let yoy = "";
+  if (state.yearlyHistory.length > 1) {
+    yoy = `<div class="panel"><h3>📈 ${es ? "Comparativa Interanual (Bruto · Neto · IRPF)" : "Year-over-Year (Gross · Net · IRPF)"}</h3>${groupedBarChart(
+      state.yearlyHistory.map((h) => String(h.year)),
+      [
+        { name: es ? "Bruto" : "Gross", color: C.gross, values: state.yearlyHistory.map((h) => num(h.gross)) },
+        { name: es ? "Neto" : "Net", color: C.net, values: state.yearlyHistory.map((h) => num(h.net)) },
+        { name: "IRPF", color: C.irpf, values: state.yearlyHistory.map((h) => num(h.irpf)) },
+      ],
+      es,
+    )}</div>`;
+  }
+  return `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:0.9rem;margin-bottom:0.9rem;">
+      <div class="panel" style="margin-bottom:0;"><h3>📊 ${es ? "Desglose Mensual: Neto, IRPF y Seguridad Social" : "Monthly Breakdown: Net, IRPF & Social Security"}</h3>${monthly}</div>
+      <div class="panel" style="margin-bottom:0;"><h3>🍩 ${es ? "Distribución Acumulada YTD" : "YTD Distribution"}</h3>${donut}</div>
+    </div>
+    ${yoy}
+    <div class="panel"><h3>🗓️ ${es ? "Detalle Mes a Mes" : "Month-by-Month Detail"}</h3>${table}</div>`;
+}
+
 function renderApp() {
   const s = state.summary;
   const pen = state.pensionSummary;
@@ -256,6 +374,7 @@ function renderApp() {
       </div>
       ${s.multi_payer_alert ? `<div class="alert alert-warn">⚠️ ${s.multi_payer_alert}</div>` : ""}
       ${q4Margin > 0 ? `<div class="alert alert-ok">🎯 <strong>Alerta Q4:</strong> Te quedan <span class="sensitive">${eur(q4Margin)}</span> de margen en tu Plan de Pensiones individual (ahorro estimado actual: <span class="sensitive">${eur(pen.estimated_tax_savings_eur)}</span>).</div>` : ""}
+      ${dashboardCharts(es)}
       <div class="panel">
         <h3>📑 ${es ? "Exportación Listo para la Renta (Casillas AEAT)" : "Tax-Ready Exports (AEAT Modelo 100)"}</h3>
         <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
