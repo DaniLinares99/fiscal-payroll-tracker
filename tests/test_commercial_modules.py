@@ -21,8 +21,12 @@ from src.billing import FeatureGate, verify_lemonsqueezy_signature
 from src.config import Settings
 from src.crypto import FieldEncryptor, consume_recovery_code, generate_recovery_codes
 from src.database import DatabaseManager, PayrollRepository, UserRepository
-from src.engine import compare_new_job_offer, estimate_annual_irpf_liability
-from src.models import PayrollRead, UserProfileRead, UserRegisterSchema
+from src.engine import (
+    compare_new_job_offer,
+    compute_fiscal_summary,
+    estimate_annual_irpf_liability,
+)
+from src.models import FiscalSummary, PayrollRead, UserProfileRead, UserRegisterSchema
 from src.oncall import (
     CalloutReadSchema,
     RateConfigSchema,
@@ -249,9 +253,7 @@ def test_pension_tax_savings_flexible_pay_offer_and_xlsx() -> None:
     assert xlsx.startswith(b"PK\x03\x04")
 
 
-def compute_fiscal_summary_helper(uid: object) -> object:
-    from src.engine import compute_fiscal_summary
-
+def compute_fiscal_summary_helper(uid: object) -> FiscalSummary:
     return compute_fiscal_summary([], year=2026)
 
 
