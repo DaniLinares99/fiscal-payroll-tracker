@@ -24,7 +24,7 @@ services:
       - key: JWT_ACCESS_TOKEN_EXPIRE_MINUTES
         value: "60"
       - key: REQUIRE_EMAIL_VERIFICATION
-        value: "false" # Flip to "true" once fiscaltracker.es is verified in Resend
+        value: "true"
       - key: ENABLE_DEMO_TOOLS
         value: "true"
       - key: JWT_SECRET_KEY

@@ -479,3 +479,125 @@ def test_fastapi_full_authenticated_workflow(
     deps.get_db_manager().dispose()
     get_settings.cache_clear()
     deps.get_db_manager.cache_clear()
+
+
+def test_fastapi_email_verification_and_password_reset_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "e2e_verify.db"
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-verify-secret-key-at-least-32-bytes!!")
+    monkeypatch.setenv("REQUIRE_EMAIL_VERIFICATION", "true")
+
+    from src.api import deps
+    from src.config import get_settings
+    from src.security import create_email_verification_token, create_password_reset_token
+
+    get_settings.cache_clear()
+    deps.get_db_manager.cache_clear()
+    client = TestClient(create_app())
+
+    r_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "verify@empresa.es",
+            "password": "InitialPassword123!",
+            "full_name": "Verify User",
+            "nif": "12345678Z",
+            "annual_payments": 12,
+            "autonomous_region": "Madrid",
+        },
+    )
+    assert r_reg.status_code == 200
+    assert r_reg.json()["requires_verification"] is True
+    uid = r_reg.json()["user"]["user_id"]
+
+    # Login blocked before verification
+    r_blocked = client.post(
+        "/api/v1/auth/login",
+        json={"email": "verify@empresa.es", "password": "InitialPassword123!"},
+    )
+    assert r_blocked.status_code == 403
+
+    # Resend verification (anti-enumeration)
+    assert (
+        client.post(
+            "/api/v1/auth/resend-verification", json={"email": "verify@empresa.es"}
+        ).status_code
+        == 200
+    )
+
+    # Verify email with signed token
+    from uuid import UUID
+
+    ver_token = create_email_verification_token(
+        user_id=UUID(uid), email="verify@empresa.es", settings=get_settings()
+    )
+    assert (
+        client.post("/api/v1/auth/verify-email", json={"token": ver_token}).json()["verified"]
+        is True
+    )
+    assert (
+        client.post("/api/v1/auth/verify-email", json={"token": "invalid-token-value"}).status_code
+        == 400
+    )
+
+    # Login succeeds now
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": "verify@empresa.es", "password": "InitialPassword123!"},
+        ).status_code
+        == 200
+    )
+
+    # Forgot + reset password rotates password & revokes sessions
+    assert (
+        client.post("/api/v1/auth/forgot-password", json={"email": "verify@empresa.es"}).status_code
+        == 200
+    )
+    with deps.get_db_manager().session() as s:
+        from sqlalchemy import select
+
+        from src.models import UserProfile
+
+        u = s.scalar(select(UserProfile).where(UserProfile.email == "verify@empresa.es"))
+        assert u is not None
+        pwd_hash = u.password_hash
+
+    rst_token = create_password_reset_token(
+        user_id=UUID(uid),
+        email="verify@empresa.es",
+        password_hash=pwd_hash,
+        settings=get_settings(),
+    )
+    assert (
+        client.post(
+            "/api/v1/auth/reset-password",
+            json={"token": rst_token, "new_password": "NewStrongPassword456!"},
+        ).json()["reset"]
+        is True
+    )
+    # Single-use: second attempt fails
+    assert (
+        client.post(
+            "/api/v1/auth/reset-password",
+            json={"token": rst_token, "new_password": "AnotherPassword789!"},
+        ).status_code
+        == 400
+    )
+    # Existing session was revoked
+    assert client.get("/api/v1/auth/me").status_code == 401
+    # New password works
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": "verify@empresa.es", "password": "NewStrongPassword456!"},
+        ).status_code
+        == 200
+    )
+
+    deps.get_db_manager().dispose()
+    get_settings.cache_clear()
+    deps.get_db_manager.cache_clear()

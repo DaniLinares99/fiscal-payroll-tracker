@@ -116,6 +116,19 @@ from src.security import (
 _WEBAUTHN_CHALLENGES: dict[str, bytes] = {}
 
 
+class TokenRequest(BaseModel):
+    token: str = Field(min_length=10, max_length=2048)
+
+
+class EmailOnlyRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=10, max_length=2048)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
@@ -303,6 +316,60 @@ def create_app() -> FastAPI:
             "access_token": token,
             "user": profile.model_dump(mode="json"),
         }
+
+    @app.post("/api/v1/auth/verify-email")
+    def verify_email(
+        payload: TokenRequest,
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, bool]:
+        try:
+            user_repo.verify_email_token(payload.token)
+        except SecurityError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return {"verified": True}
+
+    @app.post("/api/v1/auth/resend-verification")
+    def resend_verification(
+        payload: EmailOnlyRequest,
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, bool]:
+        # Anti-enumeration: always answer ok, whether or not the account exists.
+        with contextlib.suppress(SecurityError, EmailDeliveryError):
+            profile, token = user_repo.create_resend_verification_token(str(payload.email))
+            EmailService(settings=get_settings()).send_verification_email(
+                recipient_email=str(profile.email),
+                recipient_name=profile.full_name,
+                verification_token=token,
+            )
+        return {"ok": True}
+
+    @app.post("/api/v1/auth/forgot-password")
+    def forgot_password(
+        payload: EmailOnlyRequest,
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, bool]:
+        with contextlib.suppress(SecurityError, EmailDeliveryError):
+            issued = user_repo.create_password_reset_request(str(payload.email))
+            if issued is not None:
+                profile, token = issued
+                EmailService(settings=get_settings()).send_password_reset_email(
+                    recipient_email=str(profile.email),
+                    recipient_name=profile.full_name,
+                    reset_token=token,
+                )
+        return {"ok": True}
+
+    @app.post("/api/v1/auth/reset-password")
+    def reset_password(
+        payload: ResetPasswordRequest,
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, bool]:
+        try:
+            profile = user_repo.reset_password_with_token(payload.token, payload.new_password)
+        except SecurityError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        user_repo.revoke_all_sessions(profile.user_id)
+        return {"reset": True}
 
     @app.post("/api/v1/auth/2fa/verify-login")
     def verify_2fa_login(

@@ -18,6 +18,8 @@ const state = {
   yearlyHistory: [],
   adminData: null,
   editingPension: null,
+  unverifiedEmail: null,
+  resetToken: null,
   mfaToken: null,
   authTab: "login",
   msg: null,
@@ -133,12 +135,28 @@ function renderAuth() {
           <button id="tab-login" class="${state.authTab === "login" ? "active" : ""}">${es ? "Iniciar Sesión" : "Sign In"}</button>
           <button id="tab-reg" class="${state.authTab === "register" ? "active" : ""}">${es ? "Crear Cuenta" : "Sign Up"}</button>
         </div>
-        ${state.authTab === "login" ? `
+        ${state.authTab === "forgot" ? `
+          <form id="forgot-form">
+            <p style="font-size:0.88rem;color:var(--muted);margin-bottom:0.8rem;">${es ? "Te enviaremos un enlace de un solo uso para restablecer tu contraseña." : "We will email you a single-use link to reset your password."}</p>
+            <div class="field"><label>${es ? "Correo electrónico" : "Email"}</label><input id="f-email" type="email" required/></div>
+            <button class="btn btn-primary" type="submit">${es ? "Enviar enlace" : "Send link"}</button>
+            <a href="#" id="back-login" style="display:block;margin-top:0.7rem;font-size:0.84rem;color:var(--emerald-bright);">← ${es ? "Volver" : "Back"}</a>
+          </form>
+        ` : state.authTab === "reset" ? `
+          <form id="reset-form">
+            <div class="field"><label>${es ? "Nueva contraseña (8+)" : "New password (8+)"}</label><input id="rp-pwd" type="password" minlength="8" required autocomplete="new-password"/></div>
+            <button class="btn btn-primary" type="submit">${es ? "Cambiar contraseña" : "Change password"}</button>
+          </form>
+        ` : state.authTab === "login" ? `
           <form id="login-form">
             <div class="field"><label>${es ? "Correo electrónico" : "Email"}</label><input id="l-email" type="email" required placeholder="tu@empresa.es"/></div>
             <div class="field"><label>${es ? "Contraseña" : "Password"}</label><input id="l-pwd" type="password" required placeholder="••••••••"/></div>
             <button class="btn btn-primary" type="submit">${es ? "Entrar en mi espacio seguro" : "Sign in securely"}</button>
           </form>
+          <div style="margin-top:0.6rem;font-size:0.84rem;display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
+            <a href="#" id="forgot-link" style="color:var(--emerald-bright);">${es ? "¿Olvidaste tu contraseña?" : "Forgot your password?"}</a>
+            ${state.unverifiedEmail ? `<a href="#" id="resend-link" style="color:var(--amber);">${es ? "Reenviar correo de verificación" : "Resend verification email"}</a>` : ""}
+          </div>
           ${window.PublicKeyCredential ? `<button id="passkey-login-btn" class="btn btn-secondary" style="margin-top:0.55rem;">🔐 ${es ? "Entrar con Passkey / Biometría" : "Sign in with Passkey / FaceID"}</button>` : ""}
         ` : `
           <form id="reg-form">
@@ -184,6 +202,40 @@ function renderAuth() {
   };
 
   const lf = document.getElementById("login-form");
+  const forgotLink = document.getElementById("forgot-link");
+  if (forgotLink) forgotLink.onclick = (e) => { e.preventDefault(); state.authTab = "forgot"; state.msg = null; render(); };
+  const backLogin = document.getElementById("back-login");
+  if (backLogin) backLogin.onclick = (e) => { e.preventDefault(); state.authTab = "login"; state.msg = null; render(); };
+  const resendLink = document.getElementById("resend-link");
+  if (resendLink) {
+    resendLink.onclick = async (e) => {
+      e.preventDefault();
+      await api("/api/v1/auth/resend-verification", { method: "POST", body: JSON.stringify({ email: state.unverifiedEmail }) }).catch(() => {});
+      state.msg = es ? "Si la cuenta existe y no está verificada, te hemos reenviado el correo." : "If the account exists and is unverified, we have resent the email.";
+      state.msgType = "ok"; render();
+    };
+  }
+  const ff = document.getElementById("forgot-form");
+  if (ff) {
+    ff.onsubmit = async (e) => {
+      e.preventDefault();
+      await api("/api/v1/auth/forgot-password", { method: "POST", body: JSON.stringify({ email: document.getElementById("f-email").value }) }).catch(() => {});
+      state.msg = es ? "Si el correo existe, recibirás un enlace para restablecer la contraseña." : "If the email exists, you will receive a reset link.";
+      state.msgType = "ok"; state.authTab = "login"; render();
+    };
+  }
+  const rsf = document.getElementById("reset-form");
+  if (rsf) {
+    rsf.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/v1/auth/reset-password", { method: "POST", body: JSON.stringify({ token: state.resetToken, new_password: document.getElementById("rp-pwd").value }) });
+        state.resetToken = null;
+        state.msg = es ? "Contraseña actualizada. Ya puedes iniciar sesión." : "Password updated. You can now sign in.";
+        state.msgType = "ok"; state.authTab = "login"; render();
+      } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+    };
+  }
   if (lf) {
     lf.onsubmit = async (e) => {
       e.preventDefault();
@@ -194,7 +246,11 @@ function renderAuth() {
         });
         if (res.mfa_required) { state.mfaToken = res.mfa_token; state.msg = null; render(); return; }
         state.msg = null; await loadWorkspace(); render();
-      } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+      } catch (err) {
+          state.msg = err.message; state.msgType = "err";
+          state.unverifiedEmail = /confirmar tu correo/i.test(err.message) ? document.getElementById("l-email").value : null;
+          render();
+        }
     };
   }
 
@@ -663,6 +719,18 @@ function render() {
 (async () => {
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   const qp = new URLSearchParams(location.search);
+  const verifyToken = qp.get("verify_token");
+  const resetToken = qp.get("reset_token");
+  if (verifyToken || resetToken) history.replaceState(null, "", location.pathname);
+  if (verifyToken) {
+    const es = state.lang === "es";
+    try {
+      await api("/api/v1/auth/verify-email", { method: "POST", body: JSON.stringify({ token: verifyToken }) });
+      state.msg = es ? "✅ Correo verificado. Ya puedes iniciar sesión." : "✅ Email verified. You can now sign in.";
+      state.msgType = "ok";
+    } catch (err) { state.msg = err.message; state.msgType = "err"; }
+  }
+  if (resetToken) { state.resetToken = resetToken; state.authTab = "reset"; }
   if (qp.get("demo") === "1") {
     state.isDemo = true;
     await loadWorkspace().catch(() => {});
