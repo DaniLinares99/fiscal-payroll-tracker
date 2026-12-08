@@ -46,14 +46,16 @@
     <ul>
       <li><strong>EU-only infrastructure:</strong> application hosted in Frankfurt (EU), PostgreSQL database in Supabase (<code>eu-central-1</code>, Frankfurt), and transactional emails via Resend (<code>eu-west-1</code>, Ireland).</li>
       <li><strong>PostgreSQL RLS:</strong> all tables enforce <code>FORCE ROW LEVEL SECURITY</code> with public Data API grants completely revoked.</li>
-      <li><strong>Cryptography:</strong> <code>scrypt</code> password hashing with random salt, signed JWT sessions, and SHA-256 brute-force rate limiting (zero plaintext PII).</li>
+      <li><strong>Bank-grade cryptography:</strong> <code>scrypt</code> password hashing with random salt, authenticated symmetric encryption at rest (<code>MultiFernet</code>) and HMAC-SHA256 blind indexing for NIFs and 2FA TOTP secrets, <code>HttpOnly</code> cookie sessions with token rotation, plus optional Google OAuth 2.0, Magic Link, and Passkeys (WebAuthn).</li>
+      <li><strong>Optional Google Drive import:</strong> if you choose to import a payslip from Google Drive, FiscalTracker requests only the minimal <code>drive.file</code> scope for the exact PDF you pick; the file is parsed in RAM and never stored.</li>
       <li><strong>Admin data minimization (Art. 5.1.c):</strong> administrators never have access to salary figures, payslips, or full NIF/NIE strings.</li>
     </ul>
 
-    <h2>4. Your Self-Service GDPR Rights (24/7)</h2>
+    <h2>4. Your Self-Service GDPR Rights (24/7) &amp; Contact</h2>
     <ul>
-      <li><strong>Right to Data Portability (Art. 20 GDPR):</strong> download your complete profile and payroll archive in JSON from <em>History &amp; Profile → Profile &amp; Security</em>.</li>
+      <li><strong>Right to Data Portability (Art. 20 GDPR):</strong> download your complete profile and payroll archive in JSON from <em>Security &amp; Profile</em>.</li>
       <li><strong>Right to Erasure (Art. 17 GDPR):</strong> permanently delete your account and all cascaded payroll records at any time from inside the app.</li>
+      <li><strong>Privacy &amp; Support Contact:</strong> for any privacy inquiry or GDPR request, contact us at <a href="mailto:soporte@fiscaltracker.es">soporte@fiscaltracker.es</a>.</li>
     </ul>
 
     <h2>5. Tax Disclaimer</h2>

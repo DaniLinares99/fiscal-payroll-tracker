@@ -5,13 +5,16 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import secrets
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
+import httpx
 from fastapi import (
     Depends,
     FastAPI,
@@ -26,8 +29,9 @@ from fastapi import (
     status,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from fpdf import FPDF
 from pydantic import BaseModel, EmailStr, Field
 
 from src.api.deps import (
@@ -79,6 +83,7 @@ from src.pensions import (
     PensionReadSchema,
     PensionRepository,
     compute_pension_tax_summary,
+    parse_pensions_csv,
 )
 from src.report import generate_annual_fiscal_report_pdf, generate_annual_fiscal_report_xlsx
 from src.security import (
@@ -90,8 +95,12 @@ from src.security import (
     RateLimitError,
     SecurityError,
     TenantAccessError,
+    create_magic_link_token,
     create_mfa_challenge_token,
+    create_oauth_state_token,
+    decode_magic_link_token,
     decode_mfa_challenge_token,
+    decode_oauth_state_token,
     mask_nif,
     validate_ics_upload,
     validate_pdf_upload,
@@ -220,10 +229,13 @@ def create_app() -> FastAPI:
         )
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline' "
+            "https://apis.google.com https://accounts.google.com; "
             "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob:; "
-            "connect-src 'self' https://app.fiscaltracker.es https://api.fiscaltracker.es; "
+            "img-src 'self' data: blob: https://*.googleusercontent.com; "
+            "connect-src 'self' https://app.fiscaltracker.es https://api.fiscaltracker.es "
+            "https://www.googleapis.com https://accounts.google.com; "
+            "frame-src https://docs.google.com https://accounts.google.com; "
             "frame-ancestors 'none';"
         )
         return response
@@ -234,8 +246,172 @@ def create_app() -> FastAPI:
         return {"status": "ok", "service": "fiscaltracker-api"}
 
     # ==========================================================================
-    # Authentication, 2FA TOTP, Sessions & WebAuthn Passkeys
+    # Authentication, Google OAuth 2.0, Magic Link, 2FA TOTP & Sessions
     # ==========================================================================
+    @app.get("/api/v1/auth/providers")
+    def auth_providers() -> dict[str, Any]:
+        c = get_settings()
+        return {
+            "google_enabled": bool(c.google_client_id.strip() and c.google_client_secret.strip()),
+            "google_client_id": c.google_client_id.strip(),
+            "google_drive_enabled": bool(c.google_client_id.strip() and c.google_api_key.strip()),
+            "google_api_key": c.google_api_key.strip(),
+        }
+
+    @app.get("/api/v1/auth/google/login")
+    def google_login() -> RedirectResponse:
+        c = get_settings()
+        if not (c.google_client_id.strip() and c.google_client_secret.strip()):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Google OAuth no está configurado.",
+            )
+        nonce = secrets.token_urlsafe(24)
+        signed_state = create_oauth_state_token(nonce, settings=c)
+        redirect_uri = f"{c.app_base_url.rstrip('/')}/api/v1/auth/google/callback"
+        params = urlencode(
+            {
+                "client_id": c.google_client_id.strip(),
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "openid email profile",
+                "state": signed_state,
+                "prompt": "select_account",
+            }
+        )
+        resp = RedirectResponse(
+            url=f"https://accounts.google.com/o/oauth2/v2/auth?{params}",
+            status_code=status.HTTP_302_FOUND,
+        )
+        resp.set_cookie(
+            key="ft_oauth_state",
+            value=nonce,
+            httponly=True,
+            secure=c.cookie_secure and c.app_env == "production",
+            samesite="lax",
+            max_age=600,
+            path="/",
+        )
+        return resp
+
+    @app.get("/api/v1/auth/google/callback")
+    def google_callback(
+        request: Request,
+        code: str = Query(default=""),
+        state: str = Query(default=""),
+        error: str = Query(default=""),
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> RedirectResponse:
+        c = get_settings()
+        if error or not code or not state:
+            return RedirectResponse(url="/?auth_error=google_cancelled", status_code=302)
+        cookie_nonce = request.cookies.get("ft_oauth_state", "")
+        try:
+            token_nonce = decode_oauth_state_token(state, settings=c)
+        except AuthenticationError:
+            return RedirectResponse(url="/?auth_error=oauth_state", status_code=302)
+        if not cookie_nonce or not secrets.compare_digest(cookie_nonce, token_nonce):
+            return RedirectResponse(url="/?auth_error=oauth_state", status_code=302)
+
+        redirect_uri = f"{c.app_base_url.rstrip('/')}/api/v1/auth/google/callback"
+        try:
+            tok_resp = httpx.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "code": code,
+                    "client_id": c.google_client_id.strip(),
+                    "client_secret": c.google_client_secret.strip(),
+                    "redirect_uri": redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+                timeout=15.0,
+            )
+            tok_resp.raise_for_status()
+            access_tok = tok_resp.json().get("access_token", "")
+            info_resp = httpx.get(
+                "https://openidconnect.googleapis.com/v1/userinfo",
+                headers={"Authorization": f"Bearer {access_tok}"},
+                timeout=15.0,
+            )
+            info_resp.raise_for_status()
+            info = info_resp.json()
+        except httpx.HTTPError:
+            return RedirectResponse(url="/?auth_error=google_exchange", status_code=302)
+
+        email = str(info.get("email", "")).lower().strip()
+        sub = str(info.get("sub", "")).strip()
+        full_name = str(info.get("name", "")).strip()
+        if not email or not sub or not info.get("email_verified", False):
+            return RedirectResponse(url="/?auth_error=google_unverified", status_code=302)
+
+        profile, _is_new = user_repo.get_or_create_google_user(
+            email=email, full_name=full_name, google_sub=sub
+        )
+        if profile.totp_enabled:
+            mfa_token = create_mfa_challenge_token(profile.user_id, str(profile.email), settings=c)
+            resp = RedirectResponse(url=f"/?mfa_token={mfa_token}", status_code=302)
+            resp.delete_cookie("ft_oauth_state", path="/")
+            return resp
+
+        jwt_tok, _ = user_repo.issue_session(profile, user_agent_hash=_user_agent_hash(request))
+        resp = RedirectResponse(url="/", status_code=302)
+        resp.delete_cookie("ft_oauth_state", path="/")
+        _set_session_cookie(resp, jwt_tok)
+        return resp
+
+    @app.post("/api/v1/auth/magic-link")
+    def request_magic_link(
+        payload: EmailOnlyRequest,
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, bool]:
+        email_norm = str(payload.email).lower().strip()
+        scope = f"magic:{email_norm}"
+        try:
+            user_repo.check_rate_limit(scope)
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
+        user_repo.record_rate_limit_failure(scope)
+        profile = user_repo.get_by_email(email_norm)
+        if profile is not None:
+            tok = create_magic_link_token(
+                profile.user_id, str(profile.email), settings=get_settings()
+            )
+            with contextlib.suppress(EmailDeliveryError):
+                EmailService(settings=get_settings()).send_magic_link_email(
+                    recipient_email=str(profile.email),
+                    recipient_name=profile.full_name,
+                    magic_token=tok,
+                )
+        return {"ok": True}
+
+    @app.post("/api/v1/auth/magic-link/verify")
+    def verify_magic_link(
+        payload: TokenRequest,
+        request: Request,
+        response: Response,
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, Any]:
+        c = get_settings()
+        try:
+            user_id, email = decode_magic_link_token(payload.token, settings=c)
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        profile = user_repo.get_by_id(user_id)
+        if profile is None or str(profile.email).lower() != email:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enlace inválido.")
+        if profile.totp_enabled:
+            mfa_token = create_mfa_challenge_token(profile.user_id, str(profile.email), settings=c)
+            return {"mfa_required": True, "mfa_token": mfa_token}
+        token, _ = user_repo.issue_session(profile, user_agent_hash=_user_agent_hash(request))
+        _set_session_cookie(response, token)
+        return {
+            "mfa_required": False,
+            "access_token": token,
+            "user": profile.model_dump(mode="json"),
+        }
+
     @app.post("/api/v1/auth/register")
     def register(
         payload: UserRegisterSchema,
@@ -759,6 +935,7 @@ def create_app() -> FastAPI:
                 "discrepancy_eur": str(oncall_audit.discrepancy_eur),
                 "status": oncall_audit.status,
                 "hr_claim_draft": oncall_audit.hr_claim_draft,
+                "daily_breakdown": oncall_audit.daily_breakdown,
             },
         }
 
@@ -866,6 +1043,59 @@ def create_app() -> FastAPI:
             ) as exc:
                 results.append({"file": fname, "status": "error", "detail": str(exc)})
         return {"results": results}
+
+    @app.post("/api/v1/payrolls/sample")
+    def create_sample_payroll_pdf(
+        year: int = Query(default=2026, ge=2020, le=2100),
+        month: int = Query(default=1, ge=1, le=12),
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+    ) -> dict[str, Any]:
+        if ctx.user.nif.startswith("TMP"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Completa primero tu NIF/NIE en tu perfil.",
+            )
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_font("Helvetica", size=11)
+        lines = [
+            "RECIBO INDIVIDUAL JUSTIFICATIVO DEL PAGO DE SALARIOS",
+            "EMPRESA: Mi Empresa Ejemplo S.L.   CIF: B12345678",
+            f"TRABAJADOR: {ctx.user.full_name}   NIF: {ctx.user.nif}",
+            f"PERIODO DE LIQUIDACION: 01/{month:02d}/{year} a 28/{month:02d}/{year}",
+            "TOTAL DEVENGADO: 3.200,00 EUR",
+            "TOTAL APORTACIONES SEGURIDAD SOCIAL: 206,40 EUR",
+            "TRIBUTACION I.R.P.F.: 19,00%   608,00 EUR",
+            "LIQUIDO TOTAL A PERCIBIR: 2.385,60 EUR",
+        ]
+        for line in lines:
+            pdf.cell(0, 8, line, new_x="LMARGIN", new_y="NEXT")
+        raw_pdf = bytes(pdf.output())
+        parsed = parse_payroll_pdf(raw_pdf, filename=f"nomina_ejemplo_{year}_{month:02d}.pdf")
+        try:
+            saved = payroll_repo.create_for_user(
+                user_id=ctx.user.user_id,
+                authenticated_user_nif=ctx.user.nif,
+                payload=PayrollCreate(
+                    company_name=parsed.company_name,
+                    company_cif=parsed.company_cif,
+                    employee_nif=ctx.user.nif,
+                    year=year,
+                    month=month,
+                    is_extra_pay=False,
+                    gross_salary=parsed.gross_salary,
+                    ss_contribution=parsed.ss_contribution,
+                    irpf_rate=parsed.irpf_rate,
+                    irpf_amount=parsed.irpf_amount,
+                    net_salary=parsed.net_salary,
+                    source_filename=parsed.source_filename,
+                    document_sha256=parsed.document_sha256,
+                ),
+            )
+        except DuplicateRecordError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"item": saved.model_dump(mode="json")}
 
     # ==========================================================================
     # Fiscal Engine, Simulation, Offer Comparator & Reports (PDF / XLSX / JSON)
@@ -1178,6 +1408,7 @@ def create_app() -> FastAPI:
                 "discrepancy_eur": str(audit.discrepancy_eur),
                 "status": audit.status,
                 "hr_claim_draft": audit.hr_claim_draft,
+                "daily_breakdown": audit.daily_breakdown,
             }
         }
 
@@ -1201,6 +1432,31 @@ def create_app() -> FastAPI:
     ) -> dict[str, Any]:
         created = pension_repo.create(ctx.user.user_id, payload)
         return {"item": created.model_dump(mode="json")}
+
+    @app.post("/api/v1/pensions/import-csv")
+    async def import_pensions_csv(
+        file: UploadFile = File(...),
+        year: int = Form(default=2026),
+        ctx: AuthContext = Depends(get_auth_context),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+    ) -> dict[str, Any]:
+        raw = await file.read()
+        if not raw or len(raw) > 2 * 1024 * 1024:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Archivo CSV vacío o demasiado grande (máx. 2 MB).",
+            )
+        parsed = parse_pensions_csv(raw, default_year=year)
+        if not parsed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No se encontraron filas válidas (usa columnas fecha,importe,entidad).",
+            )
+        created = [pension_repo.create(ctx.user.user_id, item) for item in parsed]
+        return {
+            "imported_count": len(created),
+            "items": [c.model_dump(mode="json") for c in created],
+        }
 
     @app.put("/api/v1/pensions/{contribution_id}")
     def update_pension(
@@ -1332,6 +1588,14 @@ def create_app() -> FastAPI:
         @app.get("/icon.svg")
         def serve_icon() -> FileResponse:
             return FileResponse(pwa_dir / "icon.svg", media_type="image/svg+xml")
+
+        @app.get("/icon-192.png")
+        def serve_icon_192() -> FileResponse:
+            return FileResponse(pwa_dir / "icon-192.png", media_type="image/png")
+
+        @app.get("/icon-512.png")
+        def serve_icon_512() -> FileResponse:
+            return FileResponse(pwa_dir / "icon-512.png", media_type="image/png")
 
         @app.get("/{full_path:path}")
         def serve_spa_fallback(full_path: str) -> FileResponse:

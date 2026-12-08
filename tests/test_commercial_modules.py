@@ -787,3 +787,92 @@ def test_change_password_ics_export_and_spa_refresh(
     deps.get_db_manager().dispose()
     get_settings.cache_clear()
     deps.get_db_manager.cache_clear()
+
+
+def test_oauth_magic_link_sample_csv_and_pwa_icons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "v2_features.db"
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-v2-features-secret-key-at-least-32-bytes!")
+    monkeypatch.setenv("REQUIRE_EMAIL_VERIFICATION", "false")
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-client-id.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "test-client-secret")
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
+
+    from src.api import deps
+    from src.config import get_settings
+    from src.security import create_magic_link_token
+
+    get_settings.cache_clear()
+    deps.get_db_manager.cache_clear()
+    client = TestClient(create_app())
+
+    # 1. Auth providers endpoint reflects Google OAuth & Drive Picker config
+    r_prov = client.get("/api/v1/auth/providers")
+    assert r_prov.status_code == 200
+    prov = r_prov.json()
+    assert prov["google_enabled"] is True
+    assert prov["google_drive_enabled"] is False
+
+    # 2. PWA PNG icons served with image/png
+    for icon_path in ("/icon-192.png", "/icon-512.png"):
+        r_icon = client.get(icon_path)
+        assert r_icon.status_code == 200
+        assert r_icon.headers.get("content-type", "").startswith("image/png")
+
+    # 3. Google OAuth user provisioning + 1-step NIF onboarding
+    dbm = deps.get_db_manager()
+    u_repo = UserRepository(dbm)
+    g_user, created = u_repo.get_or_create_google_user(
+        google_sub="google-sub-12345",
+        email="google.user@empresa.es",
+        full_name="Google Test User",
+    )
+    assert created is True
+    assert g_user.oauth_provider == "google"
+    assert g_user.nif.startswith("TMP")
+
+    # 4. Magic link request + verify logs in the user
+    r_ml = client.post("/api/v1/auth/magic-link", json={"email": "google.user@empresa.es"})
+    assert r_ml.status_code == 200
+    tok = create_magic_link_token(g_user.user_id, g_user.email)
+    r_ver = client.post("/api/v1/auth/magic-link/verify", json={"token": tok})
+    assert r_ver.status_code == 200
+    assert r_ver.json()["user"]["email"] == "google.user@empresa.es"
+
+    # 5. Complete NIF onboarding so sample payroll matches user's NIF
+    r_prof = client.patch(
+        "/api/v1/auth/profile",
+        json={"nif": "12345678Z", "autonomous_region": "Madrid", "annual_payments": 14},
+    )
+    assert r_prof.status_code == 200
+    assert r_prof.json()["user"]["nif"] == "12345678Z"
+
+    # 6. 1-click sample payroll creation
+    r_sample = client.post("/api/v1/payrolls/sample")
+    assert r_sample.status_code == 200
+    assert r_sample.json()["item"]["company_name"] == "Mi Empresa Ejemplo S.L."
+
+    # 7. Pensions CSV bulk import
+    csv_bytes = (
+        b"fecha;importe;tipo;descripcion\n"
+        b"15/01/2026;125,50;individual;Aportacion Enero\n"
+        b"2026-02-15;150.00;company;Plan Empleo\n"
+    )
+    r_csv = client.post(
+        "/api/v1/pensions/import-csv",
+        files={"file": ("pensiones.csv", csv_bytes, "text/csv")},
+    )
+    assert r_csv.status_code == 200
+    assert r_csv.json()["imported_count"] == 2
+
+    # 8. On-call audit returns daily_breakdown
+    r_demo = client.get("/api/v1/demo")
+    assert r_demo.status_code == 200
+    assert len(r_demo.json()["oncall_audit"]["daily_breakdown"]) > 0
+
+    dbm.dispose()
+    get_settings.cache_clear()
+    deps.get_db_manager.cache_clear()

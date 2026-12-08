@@ -44,17 +44,19 @@
 
     <h2>3. Seguridad Técnica y Residencia de Datos en la UE</h2>
     <ul>
-      <li><strong>Infraestructura en la Unión Europea:</strong> aplicación desplegada en Frankfurt (UE), base de datos PostgreSQL gestionada en Supabase (`eu-central-1`, Frankfurt) y envío de correos transaccionales vía Resend (`eu-west-1`, Irlanda).</li>
+      <li><strong>Infraestructura en la Unión Europea:</strong> aplicación desplegada en Frankfurt (UE), base de datos PostgreSQL gestionada en Supabase (<code>eu-central-1</code>, Frankfurt) y envío de correos transaccionales vía Resend (<code>eu-west-1</code>, Irlanda).</li>
       <li><strong>Aislamiento PostgreSQL RLS:</strong> todas las tablas aplican <code>FORCE ROW LEVEL SECURITY</code> con acceso público a Data API completamente revocado.</li>
-      <li><strong>Criptografía:</strong> contraseñas derivadas con <code>scrypt</code> + salt aleatorio, sesiones firmadas con JWT y protección persistente contra fuerza bruta almacenando únicamente el hash SHA-256.</li>
+      <li><strong>Criptografía de grado bancario:</strong> contraseñas derivadas con <code>scrypt</code> + salt aleatorio, cifrado simétrico autenticado en reposo (<code>MultiFernet</code>) e índices ciegos HMAC-SHA256 para NIF y secretos 2FA TOTP, sesiones en cookies <code>HttpOnly</code> + rotación de tokens y acceso opcional con Google OAuth 2.0, Magic Link o Passkeys (WebAuthn).</li>
+      <li><strong>Integración opcional con Google Drive:</strong> si decides importar una nómina desde Google Drive, solo se solicita el permiso mínimo <code>drive.file</code> sobre el archivo PDF que selecciones explícitamente; el archivo se procesa en RAM y nunca se almacena.</li>
       <li><strong>Minimización en Administración (Art. 5.1.c):</strong> los administradores nunca tienen acceso a importes salariales, nóminas ni NIFs completos.</li>
     </ul>
 
-    <h2>4. Tus Derechos RGPD (Autoservicio 24/7)</h2>
+    <h2>4. Tus Derechos RGPD (Autoservicio 24/7 y Contacto)</h2>
     <ul>
-      <li><strong>Derecho a la portabilidad (Art. 20 RGPD):</strong> descarga en 1 clic todo tu perfil e historial en formato JSON desde <em>Historial y Perfil → Perfil y Seguridad</em>.</li>
+      <li><strong>Derecho a la portabilidad (Art. 20 RGPD):</strong> descarga en 1 clic todo tu perfil e historial en formato JSON desde <em>Seguridad y Perfil</em>.</li>
       <li><strong>Derecho de supresión / olvido (Art. 17 RGPD):</strong> elimina permanentemente tu cuenta y todas tus nóminas en cascada en cualquier momento desde la propia aplicación.</li>
       <li><strong>Rectificación y acceso:</strong> puedes editar tu perfil y cualquier nómina registrada directamente desde tu espacio personal.</li>
+      <li><strong>Contacto de Privacidad y Soporte:</strong> para cualquier consulta sobre protección de datos o ejercicio adicional de derechos RGPD, escríbenos a <a href="mailto:soporte@fiscaltracker.es">soporte@fiscaltracker.es</a>.</li>
     </ul>
 
     <h2>5. Aviso sobre estimaciones fiscales</h2>

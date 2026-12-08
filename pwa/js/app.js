@@ -26,10 +26,14 @@ const REGIONS = [
 const MONTHS_ES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
 const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+const GOOGLE_G_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.3 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10 0 12s.4 3.8 1.2 5.4l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.2 2.7 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/></svg>`;
+
 const state = {
   lang: new URLSearchParams(location.search).get("lang") === "en" ? "en" : "es",
-  privacy: false,
+  privacy: localStorage.getItem("ft_privacy") === "1",
   isDemo: false,
+  providers: { google_enabled: false, google_client_id: "", google_drive_enabled: false, google_api_key: "" },
+  installPrompt: null,
   user: null,
   view: "dashboard",
   year: new Date().getFullYear(),
@@ -56,6 +60,8 @@ const state = {
   totpSetup: null,
   totpRecoveryCodes: null,
   deleteModalOpen: false,
+  confirmModal: null,
+  tourStep: null,
   unverifiedEmail: null,
   resetToken: null,
   mfaToken: null,
@@ -64,6 +70,79 @@ const state = {
   msgType: "ok",
   bulkUploadReport: [],
 };
+
+// Apply persisted privacy blur before first paint so F5 never exposes figures
+if (state.privacy) document.body.classList.add("privacy-mode");
+
+// Global keyboard shortcut: press "P" (outside inputs) to toggle Privacy Mode
+document.addEventListener("keydown", (e) => {
+  if (!state.user || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = (e.target && e.target.tagName) || "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (e.key === "p" || e.key === "P") {
+    e.preventDefault();
+    togglePrivacy();
+  }
+});
+
+// Capture PWA install prompt
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  state.installPrompt = e;
+  if (state.user) render();
+});
+
+// Toast helper (dark FinTech glass, replaces browser alert)
+function toast(message, type = "ok") {
+  let stack = document.getElementById("ft-toast-stack");
+  if (!stack) {
+    stack = document.createElement("div");
+    stack.id = "ft-toast-stack";
+    stack.className = "toast-stack";
+    document.body.appendChild(stack);
+  }
+  const el = document.createElement("div");
+  el.className = `toast toast-${type}`;
+  el.textContent = message;
+  stack.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transition = "opacity 0.25s";
+    setTimeout(() => el.remove(), 260);
+  }, 3600);
+}
+
+// Confirmation modal helper (replaces browser confirm)
+function askConfirm(title, body, onConfirm) {
+  state.confirmModal = { title, body, onConfirm };
+  render();
+}
+
+// Loading button helper (blocks double-click during API calls)
+async function withBusy(btn, busyLabel, fn) {
+  const prev = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = busyLabel;
+  }
+  try {
+    return await fn();
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.innerHTML = prev;
+    }
+  }
+}
+
+async function copyText(text, okMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(okMsg, "ok");
+  } catch {
+    toast(state.lang === "es" ? "No se pudo copiar al portapapeles." : "Unable to copy.", "err");
+  }
+}
 
 const NIF_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE";
 function validateNif(raw) {
@@ -136,6 +215,7 @@ async function api(path, opts = {}) {
 
 function togglePrivacy() {
   state.privacy = !state.privacy;
+  localStorage.setItem("ft_privacy", state.privacy ? "1" : "0");
   document.body.classList.toggle("privacy-mode", state.privacy);
   render();
 }
@@ -171,6 +251,15 @@ async function loadWorkspace() {
   state.oncallShifts = ocSh.shifts;
   state.oncallCallouts = ocSh.callouts;
   state.oncallAudit = ocAud.audit;
+
+  if (
+    !state.user.nif.startsWith("TMP") &&
+    state.payrolls.length === 0 &&
+    !localStorage.getItem("ft_tour_done") &&
+    state.tourStep === null
+  ) {
+    state.tourStep = 0;
+  }
 }
 
 function bindDropzone(zoneId, inputId, labelId, onFiles) {
@@ -206,8 +295,72 @@ function bindDropzone(zoneId, inputId, labelId, onFiles) {
   };
 }
 
+// On-demand Google Drive Picker loader (scope drive.file only)
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector(`script[src="${src}"]`)) return resolve();
+    const s = document.createElement("script");
+    s.src = src;
+    s.async = true;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error("No se pudo cargar Google Picker."));
+    document.head.appendChild(s);
+  });
+}
+
+async function openGoogleDrivePicker(es) {
+  try {
+    await Promise.all([
+      loadScript("https://apis.google.com/js/api.js"),
+      loadScript("https://accounts.google.com/gsi/client"),
+    ]);
+    await new Promise((res) => window.gapi.load("picker", res));
+    const tokenClient = window.google.accounts.oauth2.initTokenClient({
+      client_id: state.providers.google_client_id,
+      scope: "https://www.googleapis.com/auth/drive.file",
+      callback: async (tokenResp) => {
+        if (!tokenResp || !tokenResp.access_token) return;
+        const oauthToken = tokenResp.access_token;
+        const view = new window.google.picker.DocsView(window.google.picker.ViewId.DOCS);
+        view.setMimeTypes("application/pdf");
+        const picker = new window.google.picker.PickerBuilder()
+          .enableFeature(window.google.picker.Feature.MULTISELECT_ENABLED)
+          .setOAuthToken(oauthToken)
+          .setDeveloperKey(state.providers.google_api_key)
+          .addView(view)
+          .setCallback(async (data) => {
+            if (data.action !== window.google.picker.Action.PICKED) return;
+            const docs = data.docs || [];
+            if (!docs.length) return;
+            toast(es ? `Descargando ${docs.length} PDF(s) de Drive…` : `Fetching ${docs.length} PDF(s) from Drive…`, "ok");
+            const fd = new FormData();
+            for (const doc of docs) {
+              const r = await fetch(`https://www.googleapis.com/drive/v3/files/${doc.id}?alt=media`, {
+                headers: { Authorization: `Bearer ${oauthToken}` },
+              });
+              if (!r.ok) continue;
+              const blob = await r.blob();
+              fd.append("files", new File([blob], doc.name || "nomina.pdf", { type: "application/pdf" }));
+            }
+            const res = await api("/api/v1/payrolls/upload", { method: "POST", body: fd });
+            state.bulkUploadReport = res.results || [];
+            await loadWorkspace();
+            render();
+            toast(es ? "Lote de Google Drive procesado." : "Google Drive batch processed.", "ok");
+          })
+          .build();
+        picker.setVisible(true);
+      },
+    });
+    tokenClient.requestAccessToken({ prompt: "" });
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
 function renderAuth() {
   const es = state.lang === "es";
+  const privUrl = es ? "https://fiscaltracker.es/privacidad.html" : "https://fiscaltracker.es/en/privacy.html";
   root.innerHTML = `
   <div class="auth-shell">
     <section class="brand-showcase">
@@ -220,7 +373,7 @@ function renderAuth() {
       <div class="showcase-cards">
         <div class="mini-card"><h4>🔒 ${es ? "Cifrado + RLS" : "Encrypted + RLS"}</h4><p>${es ? "NIF cifrado en reposo y aislamiento por fila." : "Encrypted tax ID & strict row isolation."}</p></div>
         <div class="mini-card"><h4>⏱️ ${es ? "Auditor Guardias" : "On-Call Auditor"}</h4><p>${es ? "Importa .ics y concilia contra tu nómina." : "Import .ics & reconcile payslips."}</p></div>
-        <div class="mini-card"><h4>📊 ${es ? "Renta & Beckham" : "IRPF & Beckham"}</h4><p>${es ? "18 CCAA, 2.º pagador y Excel AEAT." : "Regimes, 24% flat & AEAT Excel."}</p></div>
+        <div class="mini-card"><h4>📊 ${es ? "Renta & Beckham" : "IRPF & Beckham"}</h4><p>${es ? "19 CCAA, 2.º pagador y Excel AEAT." : "19 regions, 24% flat & AEAT Excel."}</p></div>
       </div>
     </section>
 
@@ -245,16 +398,26 @@ function renderAuth() {
           <button id="mfa-cancel" type="button" class="btn btn-secondary" style="margin-top:0.5rem;">← ${es ? "Volver" : "Back"}</button>
         </form>
       ` : `
-        <button id="demo-btn" class="btn btn-secondary" style="margin-bottom:0.85rem;">👀 ${es ? "Probar Demo Interactiva (1 clic)" : "Try 1-Click Interactive Demo"}</button>
+        <div style="display:grid;gap:0.5rem;margin-bottom:0.85rem;">
+          <button id="demo-btn" class="btn btn-secondary">👀 ${es ? "Probar Demo Interactiva (1 clic)" : "Try 1-Click Interactive Demo"}</button>
+          ${state.providers.google_enabled ? `<a class="btn btn-google" href="/api/v1/auth/google/login">${GOOGLE_G_SVG} ${es ? "Continuar con Google" : "Continue with Google"}</a>` : ""}
+        </div>
         <div class="tabs">
           <button id="tab-login" class="${state.authTab === "login" ? "active" : ""}">${es ? "Iniciar Sesión" : "Sign In"}</button>
           <button id="tab-reg" class="${state.authTab === "register" ? "active" : ""}">${es ? "Crear Cuenta" : "Sign Up"}</button>
         </div>
         ${state.authTab === "forgot" ? `
           <form id="forgot-form">
-            <p style="font-size:0.88rem;color:var(--muted);margin-bottom:0.8rem;">${es ? "Te enviaremos un enlace de un solo uso para restablecer tu contraseña." : "We will email you a single-use link to reset your password."}</p>
+            <p style="font-size:0.86rem;color:var(--muted);margin-bottom:0.8rem;">${es ? "Te enviaremos un enlace de un solo uso para restablecer tu contraseña." : "We will email you a single-use link to reset your password."}</p>
             <div class="field"><label>${es ? "Correo electrónico" : "Email"}</label><input id="f-email" type="email" required/></div>
             <button class="btn btn-primary" type="submit">${es ? "Enviar enlace" : "Send link"}</button>
+            <a href="#" id="back-login" style="display:block;margin-top:0.7rem;font-size:0.84rem;color:var(--emerald-bright);">← ${es ? "Volver" : "Back"}</a>
+          </form>
+        ` : state.authTab === "magic" ? `
+          <form id="magic-form">
+            <p style="font-size:0.86rem;color:var(--muted);margin-bottom:0.8rem;">${es ? "Recibe un enlace mágico de 15 minutos en tu correo para entrar sin contraseña." : "Receive a 15-minute magic link in your inbox to sign in without a password."}</p>
+            <div class="field"><label>${es ? "Correo electrónico" : "Email"}</label><input id="m-email" type="email" required placeholder="tu@correo.es"/></div>
+            <button class="btn btn-primary" type="submit">✨ ${es ? "Enviar enlace mágico" : "Send magic link"}</button>
             <a href="#" id="back-login" style="display:block;margin-top:0.7rem;font-size:0.84rem;color:var(--emerald-bright);">← ${es ? "Volver" : "Back"}</a>
           </form>
         ` : state.authTab === "reset" ? `
@@ -264,25 +427,30 @@ function renderAuth() {
           </form>
         ` : state.authTab === "login" ? `
           <form id="login-form">
-            <div class="field"><label>${es ? "Correo electrónico" : "Email"}</label><input id="l-email" type="email" required placeholder="tu@empresa.es"/></div>
+            <div class="field"><label>${es ? "Correo electrónico" : "Email"}</label><input id="l-email" type="email" required placeholder="tu@correo.es"/></div>
             <div class="field"><label>${es ? "Contraseña" : "Password"}</label><input id="l-pwd" type="password" required placeholder="••••••••"/></div>
             <button class="btn btn-primary" type="submit">${es ? "Entrar en mi espacio seguro" : "Sign in securely"}</button>
           </form>
-          <div style="margin-top:0.65rem;font-size:0.84rem;display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
-            <a href="#" id="forgot-link" style="color:var(--emerald-bright);">${es ? "¿Olvidaste tu contraseña?" : "Forgot your password?"}</a>
-            ${state.unverifiedEmail ? `<a href="#" id="resend-link" style="color:var(--amber);">${es ? "Reenviar correo de verificación" : "Resend verification email"}</a>` : ""}
+          <div style="margin-top:0.65rem;font-size:0.82rem;display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
+            <a href="#" id="magic-link-tab" style="color:var(--emerald-bright);">✨ ${es ? "Entrar sin contraseña" : "Magic link"}</a>
+            <a href="#" id="forgot-link" style="color:var(--muted);">${es ? "¿Olvidaste tu contraseña?" : "Forgot password?"}</a>
+            ${state.unverifiedEmail ? `<a href="#" id="resend-link" style="color:var(--amber);">${es ? "Reenviar verificación" : "Resend verification"}</a>` : ""}
           </div>
         ` : `
           <form id="reg-form">
             <div class="field"><label>${es ? "Nombre completo" : "Full name"}</label><input id="r-name" required placeholder="Ana García"/></div>
             <div class="field-row">
-              <div class="field"><label>${es ? "Correo" : "Email"}</label><input id="r-email" type="email" required placeholder="ana@empresa.es"/></div>
+              <div class="field"><label>${es ? "Correo" : "Email"}</label><input id="r-email" type="email" required placeholder="ana@correo.es"/></div>
               <div class="field"><label>NIF / NIE</label><input id="r-nif" required placeholder="12345678Z"/><div id="nif-hint" class="nif-hint"></div></div>
             </div>
             <div class="field-row">
               <div class="field"><label>${es ? "Contraseña (8+)" : "Password (8+)"}</label><input id="r-pwd" type="password" minlength="8" required/></div>
               <div class="field"><label>${es ? "Comunidad" : "Region"}</label><select id="r-region">${REGIONS.map((r) => `<option>${r}</option>`).join("")}</select></div>
             </div>
+            <label class="check-row">
+              <input id="r-rgpd" type="checkbox" required/>
+              <span>${es ? `He leído y acepto la <a href="${privUrl}" target="_blank" rel="noopener">Política de Privacidad (RGPD)</a>.` : `I accept the <a href="${privUrl}" target="_blank" rel="noopener">Privacy Policy (GDPR)</a>.`}</span>
+            </label>
             <button class="btn btn-primary" type="submit">${es ? "Crear cuenta segura" : "Create secure account"}</button>
           </form>
         `}
@@ -296,28 +464,32 @@ function renderAuth() {
   if (state.mfaToken) {
     document.getElementById("mfa-form").onsubmit = async (e) => {
       e.preventDefault();
-      try {
-        await api("/api/v1/auth/2fa/verify-login", {
-          method: "POST",
-          body: JSON.stringify({ mfa_token: state.mfaToken, code: document.getElementById("mfa-code").value }),
-        });
-        state.mfaToken = null; state.msg = null;
-        await loadWorkspace(); render();
-      } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+      await withBusy(e.submitter, es ? "Verificando…" : "Verifying…", async () => {
+        try {
+          await api("/api/v1/auth/2fa/verify-login", {
+            method: "POST",
+            body: JSON.stringify({ mfa_token: state.mfaToken, code: document.getElementById("mfa-code").value }),
+          });
+          state.mfaToken = null; state.msg = null;
+          await loadWorkspace(); render();
+        } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+      });
     };
-    document.getElementById("mfa-cancel").onclick = () => {
-      state.mfaToken = null; state.msg = null; render();
-    };
+    document.getElementById("mfa-cancel").onclick = () => { state.mfaToken = null; state.msg = null; render(); };
     return;
   }
 
   document.getElementById("tab-login").onclick = () => { state.authTab = "login"; state.msg = null; render(); };
   document.getElementById("tab-reg").onclick = () => { state.authTab = "register"; state.msg = null; render(); };
-  document.getElementById("demo-btn").onclick = async () => {
-    state.isDemo = true; state.msg = null;
-    await loadWorkspace(); render();
+  document.getElementById("demo-btn").onclick = async (e) => {
+    await withBusy(e.currentTarget, es ? "Cargando Demo…" : "Loading Demo…", async () => {
+      state.isDemo = true; state.msg = null;
+      await loadWorkspace(); render();
+    });
   };
 
+  const mlTab = document.getElementById("magic-link-tab");
+  if (mlTab) mlTab.onclick = (e) => { e.preventDefault(); state.authTab = "magic"; state.msg = null; render(); };
   const forgotLink = document.getElementById("forgot-link");
   if (forgotLink) forgotLink.onclick = (e) => { e.preventDefault(); state.authTab = "forgot"; state.msg = null; render(); };
   const backLogin = document.getElementById("back-login");
@@ -331,25 +503,42 @@ function renderAuth() {
       state.msgType = "ok"; render();
     };
   }
+  const mf = document.getElementById("magic-form");
+  if (mf) {
+    mf.onsubmit = async (e) => {
+      e.preventDefault();
+      await withBusy(e.submitter, es ? "Enviando…" : "Sending…", async () => {
+        try {
+          await api("/api/v1/auth/magic-link", { method: "POST", body: JSON.stringify({ email: document.getElementById("m-email").value }) });
+          state.msg = es ? "Si tu correo está registrado, recibirás un enlace mágico en segundos." : "If your email is registered, you will receive a magic link shortly.";
+          state.msgType = "ok"; state.authTab = "login"; render();
+        } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+      });
+    };
+  }
   const ff = document.getElementById("forgot-form");
   if (ff) {
     ff.onsubmit = async (e) => {
       e.preventDefault();
-      await api("/api/v1/auth/forgot-password", { method: "POST", body: JSON.stringify({ email: document.getElementById("f-email").value }) }).catch(() => {});
-      state.msg = es ? "Si el correo existe, recibirás un enlace para restablecer la contraseña." : "If the email exists, you will receive a reset link.";
-      state.msgType = "ok"; state.authTab = "login"; render();
+      await withBusy(e.submitter, es ? "Enviando…" : "Sending…", async () => {
+        await api("/api/v1/auth/forgot-password", { method: "POST", body: JSON.stringify({ email: document.getElementById("f-email").value }) }).catch(() => {});
+        state.msg = es ? "Si el correo existe, recibirás un enlace para restablecer la contraseña." : "If the email exists, you will receive a reset link.";
+        state.msgType = "ok"; state.authTab = "login"; render();
+      });
     };
   }
   const rsf = document.getElementById("reset-form");
   if (rsf) {
     rsf.onsubmit = async (e) => {
       e.preventDefault();
-      try {
-        await api("/api/v1/auth/reset-password", { method: "POST", body: JSON.stringify({ token: state.resetToken, new_password: document.getElementById("rp-pwd").value }) });
-        state.resetToken = null;
-        state.msg = es ? "Contraseña actualizada. Ya puedes iniciar sesión." : "Password updated. You can now sign in.";
-        state.msgType = "ok"; state.authTab = "login"; render();
-      } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+      await withBusy(e.submitter, es ? "Guardando…" : "Saving…", async () => {
+        try {
+          await api("/api/v1/auth/reset-password", { method: "POST", body: JSON.stringify({ token: state.resetToken, new_password: document.getElementById("rp-pwd").value }) });
+          state.resetToken = null;
+          state.msg = es ? "Contraseña actualizada. Ya puedes iniciar sesión." : "Password updated. You can now sign in.";
+          state.msgType = "ok"; state.authTab = "login"; render();
+        } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+      });
     };
   }
 
@@ -357,18 +546,20 @@ function renderAuth() {
   if (lf) {
     lf.onsubmit = async (e) => {
       e.preventDefault();
-      try {
-        const res = await api("/api/v1/auth/login", {
-          method: "POST",
-          body: JSON.stringify({ email: document.getElementById("l-email").value, password: document.getElementById("l-pwd").value }),
-        });
-        if (res.mfa_required) { state.mfaToken = res.mfa_token; state.msg = null; render(); return; }
-        state.msg = null; state.unverifiedEmail = null; await loadWorkspace(); render();
-      } catch (err) {
-        state.msg = err.message; state.msgType = "err";
-        state.unverifiedEmail = /confirmar tu correo/i.test(err.message) ? document.getElementById("l-email").value : null;
-        render();
-      }
+      await withBusy(e.submitter, es ? "Entrando…" : "Signing in…", async () => {
+        try {
+          const res = await api("/api/v1/auth/login", {
+            method: "POST",
+            body: JSON.stringify({ email: document.getElementById("l-email").value, password: document.getElementById("l-pwd").value }),
+          });
+          if (res.mfa_required) { state.mfaToken = res.mfa_token; state.msg = null; render(); return; }
+          state.msg = null; state.unverifiedEmail = null; await loadWorkspace(); render();
+        } catch (err) {
+          state.msg = err.message; state.msgType = "err";
+          state.unverifiedEmail = /confirmar tu correo/i.test(err.message) ? document.getElementById("l-email").value : null;
+          render();
+        }
+      });
     };
   }
 
@@ -387,24 +578,26 @@ function renderAuth() {
     };
     rf.onsubmit = async (e) => {
       e.preventDefault();
-      try {
-        const res = await api("/api/v1/auth/register", {
-          method: "POST",
-          body: JSON.stringify({
-            full_name: document.getElementById("r-name").value,
-            email: document.getElementById("r-email").value,
-            nif: nifInput.value,
-            password: document.getElementById("r-pwd").value,
-            autonomous_region: document.getElementById("r-region").value,
-            annual_payments: 12,
-          }),
-        });
-        if (res.requires_verification) {
-          state.msg = es ? "Revisa tu correo electrónico para activar la cuenta." : "Check your email inbox to activate your account.";
-          state.msgType = "ok"; state.authTab = "login"; render(); return;
-        }
-        state.msg = null; await loadWorkspace(); render();
-      } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+      await withBusy(e.submitter, es ? "Creando cuenta…" : "Creating account…", async () => {
+        try {
+          const res = await api("/api/v1/auth/register", {
+            method: "POST",
+            body: JSON.stringify({
+              full_name: document.getElementById("r-name").value,
+              email: document.getElementById("r-email").value,
+              nif: nifInput.value,
+              password: document.getElementById("r-pwd").value,
+              autonomous_region: document.getElementById("r-region").value,
+              annual_payments: 12,
+            }),
+          });
+          if (res.requires_verification) {
+            state.msg = es ? "Revisa tu correo electrónico para activar la cuenta." : "Check your email inbox to activate your account.";
+            state.msgType = "ok"; state.authTab = "login"; render(); return;
+          }
+          state.msg = null; await loadWorkspace(); render();
+        } catch (err) { state.msg = err.message; state.msgType = "err"; render(); }
+      });
     };
   }
 }
@@ -469,6 +662,20 @@ function renderDashboardView(es) {
   const q4Margin = pen ? Number(pen.remaining_individual_margin || 0) : 0;
   const pays = sortedPayrolls();
   const num = (v) => Number(v || 0);
+
+  if (!pays.length && !state.isDemo) {
+    return `
+      <div class="panel" style="border-color:var(--border-accent);padding:1.6rem;">
+        <h3>👋 ${es ? `¡Bienvenido/a, ${esc(state.user.full_name)}! Empieza en 30 segundos` : `Welcome, ${esc(state.user.full_name)}! Start in 30 seconds`}</h3>
+        <p style="color:var(--muted);font-size:0.9rem;margin-bottom:1rem;">${es ? "Aún no tienes nóminas registradas en " + state.year + ". Sube tus PDFs reales (se procesan en memoria y nunca se almacenan) o genera una nómina PDF de muestra con tu NIF para probar el motor al instante." : "You have no payslips for " + state.year + " yet. Upload your PDFs (processed in memory and discarded immediately) or generate a sample PDF with your tax ID."}</p>
+        <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
+          <button id="empty-go-pay" class="btn btn-primary btn-sm">📤 ${es ? "Subir mi primera nómina" : "Upload my first payslip"}</button>
+          <button id="empty-sample-pdf" class="btn btn-secondary btn-sm">🧪 ${es ? "Generar nómina PDF de muestra con mi NIF" : "Generate sample PDF with my NIF"}</button>
+          <button id="empty-open-tour" class="btn btn-secondary btn-sm">🧭 ${es ? "Ver visita guiada" : "Take guided tour"}</button>
+        </div>
+      </div>`;
+  }
+
   const regPays = pays.filter((p) => !p.is_extra_pay);
   const avgDenom = regPays.length ? new Set(regPays.map((p) => p.month)).size : Math.max(1, s.months_covered || 1);
   const avgGross = regPays.length ? regPays.reduce((a, p) => a + num(p.gross_salary), 0) / avgDenom : num(s.total_gross) / avgDenom;
@@ -566,6 +773,7 @@ function renderDashboardView(es) {
             <div class="detail-item"><span>${es ? "Renta estimada" : "Renta Delta"}</span><strong class="sensitive">${eur(state.simResult.simulated_renta_delta)}</strong></div>
             <div class="detail-item"><span>${es ? "Delta Neto Anual" : "Annual Net Delta"}</span><strong class="sensitive">${eur(state.simResult.delta_annual_net)}</strong></div>
           </div>
+          <button id="copy-sim-btn" class="btn btn-secondary btn-xs" style="margin-top:0.35rem;">📋 ${es ? "Copiar resumen" : "Copy summary"}</button>
         ` : ""}
       </div>
 
@@ -583,6 +791,7 @@ function renderDashboardView(es) {
             <div class="detail-item"><span>${es ? "Ganancia neta/mes" : "Monthly gain"}</span><strong class="sensitive" style="color:var(--emerald-bright);">+${eur(state.offerResult.monthly_net_delta)}</strong></div>
             <div class="detail-item"><span>${es ? "IRPF efectivo oferta" : "Offer effective IRPF"}</span><strong class="sensitive">${pct(state.offerResult.offer_effective_irpf_pct)}</strong></div>
           </div>
+          <button id="copy-offer-btn" class="btn btn-secondary btn-xs" style="margin-top:0.35rem;">📋 ${es ? "Copiar resumen" : "Copy summary"}</button>
         ` : ""}
       </div>
     </div>
@@ -621,6 +830,7 @@ function renderOncallView(es) {
   const unit = (cfg.standby_billing_mode || "daily") === "hourly" ? "€/h" : (es ? "€/día" : "€/day");
   const mNames = es ? MONTHS_ES : MONTHS_EN;
   const today = new Date().toISOString().slice(0, 10);
+  const breakdown = (aud && aud.daily_breakdown) || [];
 
   return `
     <div class="panel">
@@ -637,9 +847,17 @@ function renderOncallView(es) {
           <div class="kpi-card"><div class="kpi-label">${es ? "Devengo Teórico" : "Theoretical Accrual"}</div><div class="kpi-val sensitive">${eur(aud.theoretical_total_eur)}</div><div class="kpi-sub">${es ? "Guardias:" : "Standby:"} ${eur(aud.theoretical_standby_eur || 0)} · Extra: ${eur(aud.theoretical_overtime_eur || 0)}</div></div>
           <div class="kpi-card"><div class="kpi-label">${es ? "Diferencia Nómina" : "Payslip Difference"}</div><div class="kpi-val sensitive">${eur(aud.discrepancy_eur)}</div><div style="margin-top:0.3rem;">${oncallStatusBadge(aud.status, es)}</div></div>
         </div>
-        ${aud.hr_claim_draft ? `<div class="alert alert-warn"><strong>${es ? "Borrador de Reclamación a RRHH:" : "HR Claim Draft:"}</strong><pre style="white-space:pre-wrap;margin-top:0.4rem;font-family:inherit;">${esc(aud.hr_claim_draft)}</pre></div>` : ""}
+        ${aud.hr_claim_draft ? `<div class="alert alert-warn"><div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;"><strong>${es ? "Borrador de Reclamación a RRHH:" : "HR Claim Draft:"}</strong><button id="copy-hr-btn" class="btn btn-secondary btn-xs">📋 ${es ? "Copiar borrador RRHH" : "Copy HR draft"}</button></div><pre style="white-space:pre-wrap;margin-top:0.5rem;font-family:inherit;">${esc(aud.hr_claim_draft)}</pre></div>` : ""}
       ` : ""}
     </div>
+
+    ${breakdown.length ? `
+    <div class="panel">
+      <h3>📆 ${es ? "Desglose Día a Día" : "Day-by-Day Breakdown"} (${mNames[state.oncallMonth - 1]} ${state.year})</h3>
+      <div class="table-wrap"><table><thead><tr><th>${es ? "Fecha" : "Date"}</th><th>${es ? "Tipo día" : "Day type"}</th><th>${es ? "Horas Guardia" : "Standby h"}</th><th>${es ? "Importe Guardia" : "Standby €"}</th><th>${es ? "Horas Extra" : "OT h"}</th><th>${es ? "Importe Extra" : "OT €"}</th></tr></thead><tbody>
+        ${breakdown.map((d) => `<tr><td>${esc(d.date)}</td><td><span class="${d.day_type.includes("Especial") ? "badge-err" : d.day_type.includes("Dom") || d.day_type.includes("Sáb") ? "badge-warn" : "badge-muted"}">${esc(d.day_type)}</span></td><td>${Number(d.standby_hours).toFixed(2).replace(".", ",")} h</td><td class="sensitive">${eur(d.standby_eur)}</td><td>${Number(d.overtime_hours).toFixed(2).replace(".", ",")} h</td><td class="sensitive">${eur(d.overtime_eur)}</td></tr>`).join("")}
+      </tbody></table></div>
+    </div>` : ""}
 
     ${!state.isDemo ? `
       <div class="grid-2">
@@ -672,13 +890,18 @@ function renderOncallView(es) {
 
         <div class="panel" style="margin-bottom:0;">
           <h3>📅 ${es ? "Importar .ics / Registrar Turno o Hora Extra" : "Import .ics / Log Shift or Overtime"}</h3>
-          <form id="ics-form" style="margin-bottom:1.1rem;">
+          <form id="ics-form" style="margin-bottom:1rem;">
             <div class="dropzone" id="ics-drop">
               <input id="ics-file" type="file" accept=".ics"/>
               <div class="dropzone-title">📅 ${es ? "Arrastra aquí tu calendario .ics o pulsa para elegir" : "Drag & drop your .ics calendar or click to browse"}</div>
               <div class="dropzone-sub" id="ics-file-name">${es ? "Compatible con Google Calendar, Outlook e iCal (máx. 5 MB)" : "Google Calendar, Outlook & iCal compatible (max 5 MB)"}</div>
             </div>
             <button class="btn btn-secondary btn-sm" style="margin-top:0.65rem;" type="submit">📥 ${es ? "Importar rotaciones .ics" : "Import .ics shifts"}</button>
+          </form>
+
+          <form id="week-shift-form" class="field-row" style="margin-bottom:0.85rem;padding:0.75rem;border-radius:12px;background:rgba(16,185,129,0.06);border:1px solid var(--border-accent);">
+            <div class="field" style="margin-bottom:0;"><label>⚡ ${es ? "Inicio semana completa (7 días · 08:00→07:59)" : "Full 7-day week start (08:00→07:59)"}</label><input id="wk-start-date" type="date" required value="${today}"/></div>
+            <button class="btn btn-primary btn-sm" type="submit">📅 ${es ? "Añadir semana (7 días)" : "Add full week (7d)"}</button>
           </form>
 
           <form id="shift-form" class="field-row" style="margin-bottom:0.85rem;">
@@ -714,21 +937,37 @@ function renderPensionsView(es) {
   const ed = state.editingPension;
   const today = new Date().toISOString().slice(0, 10);
   return `
-    <div class="panel">
-      <h3>🏦 ${es ? "Plan de Pensiones" : "Pension Plan"} (${state.year})</h3>
-      ${pen ? `<p style="margin-bottom:0.85rem;">${es ? "Aportado:" : "Contributed:"} <strong class="sensitive">${eur(pen.total_contributed || pen.individual_contributed)}</strong> · ${es ? "Margen restante individual:" : "Remaining margin:"} <strong class="sensitive">${eur(pen.remaining_individual_margin)}</strong> · ${es ? "Ahorro fiscal IRPF estimado:" : "Est. IRPF savings:"} <strong class="sensitive" style="color:var(--emerald-bright);">${eur(pen.estimated_tax_savings_eur)}</strong></p>` : ""}
+    <div class="grid-2">
+      <div class="panel" style="margin-bottom:0;">
+        <h3>🏦 ${es ? "Plan de Pensiones" : "Pension Plan"} (${state.year})</h3>
+        ${pen ? `<p style="margin-bottom:0.85rem;">${es ? "Aportado:" : "Contributed:"} <strong class="sensitive">${eur(pen.total_contributed || pen.individual_contributed)}</strong> · ${es ? "Margen restante:" : "Remaining margin:"} <strong class="sensitive">${eur(pen.remaining_individual_margin)}</strong> · ${es ? "Ahorro IRPF:" : "Est. IRPF savings:"} <strong class="sensitive" style="color:var(--emerald-bright);">${eur(pen.estimated_tax_savings_eur)}</strong></p>` : ""}
+        ${!state.isDemo ? `
+          ${ed ? `<div class="alert alert-warn" style="margin-bottom:0.8rem;">✏️ ${es ? "Editando aportación" : "Editing contribution"} · <a href="#" id="pen-cancel-edit" style="color:var(--emerald-bright);">${es ? "Cancelar" : "Cancel"}</a></div>` : ""}
+          <form id="pen-form" class="field-row">
+            <div class="field"><label>${es ? "Importe (€)" : "Amount (€)"}</label><input id="pen-amt" type="number" step="0.01" min="0.01" required value="${ed ? ed.amount : ""}"/></div>
+            <div class="field"><label>${es ? "Fecha" : "Date"}</label><input id="pen-date" type="date" required value="${ed ? ed.contribution_date : today}"/></div>
+            <div class="field"><label>${es ? "Tipo" : "Type"}</label><select id="pen-type"><option value="individual" ${!ed || ed.plan_type === "individual" ? "selected" : ""}>Individual</option><option value="employer_promoted" ${ed && ed.plan_type === "employer_promoted" ? "selected" : ""}>${es ? "Promovido por empresa" : "Employer-promoted"}</option></select></div>
+            <div class="field"><label>${es ? "Entidad" : "Provider"}</label><input id="pen-prov" placeholder="${es ? "Entidad gestora" : "Pension provider"}" value="${ed ? esc(ed.provider_name) : ""}"/></div>
+            <button class="btn btn-primary btn-sm" type="submit">${ed ? (es ? "💾 Guardar cambios" : "💾 Save changes") : (es ? "➕ Registrar aportación" : "➕ Add contribution")}</button>
+          </form>` : ""}
+      </div>
+
       ${!state.isDemo ? `
-        ${ed ? `<div class="alert alert-warn" style="margin-bottom:0.8rem;">✏️ ${es ? "Editando aportación" : "Editing contribution"} · <a href="#" id="pen-cancel-edit" style="color:var(--emerald-bright);">${es ? "Cancelar" : "Cancel"}</a></div>` : ""}
-        <form id="pen-form" class="field-row">
-          <div class="field"><label>${es ? "Importe (€)" : "Amount (€)"}</label><input id="pen-amt" type="number" step="0.01" min="0.01" required value="${ed ? ed.amount : ""}"/></div>
-          <div class="field"><label>${es ? "Fecha" : "Date"}</label><input id="pen-date" type="date" required value="${ed ? ed.contribution_date : today}"/></div>
-          <div class="field"><label>${es ? "Tipo" : "Type"}</label><select id="pen-type"><option value="individual" ${!ed || ed.plan_type === "individual" ? "selected" : ""}>${es ? "Individual" : "Individual"}</option><option value="employer_promoted" ${ed && ed.plan_type === "employer_promoted" ? "selected" : ""}>${es ? "Promovido por empresa" : "Employer-promoted"}</option></select></div>
-          <div class="field"><label>${es ? "Entidad" : "Provider"}</label><input id="pen-prov" placeholder="Indexa / MyInvestor" value="${ed ? esc(ed.provider_name) : ""}"/></div>
-          <button class="btn btn-primary btn-sm" type="submit">${ed ? (es ? "💾 Guardar cambios" : "💾 Save changes") : (es ? "➕ Registrar aportación" : "➕ Add contribution")}</button>
-        </form>` : ""}
+      <div class="panel" style="margin-bottom:0;">
+        <h3>📥 ${es ? "Importar Aportaciones desde CSV" : "Import Contributions from CSV"}</h3>
+        <form id="pen-csv-form">
+          <div class="dropzone" id="pen-csv-drop">
+            <input id="pen-csv-file" type="file" accept=".csv,text/csv"/>
+            <div class="dropzone-title">📊 ${es ? "Arrastra aquí tu CSV de Indexa, MyInvestor o formato fecha,importe,entidad" : "Drag & drop your CSV (date,amount,provider)"}</div>
+            <div class="dropzone-sub" id="pen-csv-name">${es ? "Soporta separador por coma o punto y coma (máx. 2 MB)" : "Comma or semicolon separated (max 2 MB)"}</div>
+          </div>
+          <button class="btn btn-secondary btn-sm" style="margin-top:0.7rem;" type="submit">📥 ${es ? "Importar CSV" : "Import CSV"}</button>
+        </form>
+      </div>` : ""}
     </div>
+
     ${!state.isDemo ? `
-    <div class="panel">
+    <div class="panel" style="margin-top:1rem;">
       <h3>📋 ${es ? "Aportaciones registradas" : "Registered contributions"} (${state.year})</h3>
       ${state.pensions.length ? `<div class="table-wrap"><table><thead><tr><th>${es ? "Fecha" : "Date"}</th><th>${es ? "Tipo" : "Type"}</th><th>${es ? "Entidad" : "Provider"}</th><th>${es ? "Importe" : "Amount"}</th><th></th></tr></thead><tbody>
         ${state.pensions.map((c) => `<tr><td>${c.contribution_date}</td><td>${c.plan_type === "individual" ? "Individual" : (es ? "Empresa" : "Employer")}</td><td class="sensitive">${esc(c.provider_name || "—")}</td><td class="sensitive">${eur(c.amount)}</td><td style="white-space:nowrap;"><button class="btn btn-secondary btn-xs" data-edit-pen="${c.id}" title="${es ? "Editar" : "Edit"}">✏️</button> <button class="btn btn-danger btn-xs" data-del-pen="${c.id}" title="${es ? "Eliminar" : "Delete"}">🗑️</button></td></tr>`).join("")}
@@ -748,11 +987,15 @@ function renderPayrollsView(es) {
             <div class="dropzone" id="pdf-drop">
               <input id="pdf-files" type="file" accept=".pdf" multiple/>
               <div class="dropzone-title">📤 ${es ? "Arrastra aquí tus nóminas en PDF o pulsa para seleccionar" : "Drag & drop PDF payslips or click to browse"}</div>
-              <div class="dropzone-sub" id="pdf-file-names">${es ? "Puedes subir un año entero de golpe · Validación NIF Módulo 23" : "Multi-file upload · Automatic NIF ownership check"}</div>
+              <div class="dropzone-sub" id="pdf-file-names">${es ? "🔒 Tu PDF se procesa en memoria y se descarta al instante — nunca guardamos el archivo original." : "🔒 Processed in memory & discarded immediately — we never store your original PDF."}</div>
             </div>
-            <button class="btn btn-primary btn-sm" style="margin-top:0.75rem;" type="submit">📤 ${es ? "Procesar lote PDF" : "Process PDF batch"}</button>
+            <div style="display:flex;gap:0.55rem;flex-wrap:wrap;margin-top:0.75rem;">
+              <button class="btn btn-primary btn-sm" type="submit">📤 ${es ? "Procesar lote PDF" : "Process PDF batch"}</button>
+              ${state.providers.google_drive_enabled ? `<button type="button" id="drive-picker-btn" class="btn btn-google btn-sm">${GOOGLE_G_SVG} ${es ? "Importar desde Google Drive" : "Import from Google Drive"}</button>` : ""}
+              <button type="button" id="pay-sample-btn" class="btn btn-secondary btn-sm">🧪 ${es ? "Nómina PDF de prueba" : "Sample PDF"}</button>
+            </div>
           </form>
-          ${state.bulkUploadReport.length ? `<div style="margin-top:0.75rem;">${state.bulkUploadReport.map((r) => `<div class="alert ${r.status === "saved" ? "alert-ok" : "alert-err"}" style="margin:0.35rem 0;padding:0.45rem 0.75rem;"><strong>${esc(r.file)}</strong>: ${r.status === "saved" ? (es ? "Guardada" : "Saved") : esc(r.detail)}</div>`).join("")}</div>` : ""}
+          ${state.bulkUploadReport.length ? `<div style="margin-top:0.75rem;">${state.bulkUploadReport.map((r) => `<div class="alert ${r.status === "saved" ? "alert-ok" : "alert-err"}" style="margin:0.35rem 0;padding:0.45rem 0.75rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;"><span><strong>${esc(r.file)}</strong>: ${r.status === "saved" ? (es ? "Guardada" : "Saved") : esc(r.detail)}</span>${r.status !== "saved" ? `<button type="button" class="btn btn-secondary btn-xs" data-focus-manual="1">✍️ ${es ? "Rellenar manual" : "Fill manually"}</button>` : ""}</div>`).join("")}</div>` : ""}
         </div>
 
         <div class="panel" style="margin-bottom:0;">
@@ -760,19 +1003,19 @@ function renderPayrollsView(es) {
           ${ed ? `<div class="alert alert-warn" style="margin-bottom:0.75rem;">✏️ ${es ? "Editando nómina" : "Editing payslip"} · <a href="#" id="pay-cancel-edit" style="color:var(--emerald-bright);">${es ? "Cancelar" : "Cancel"}</a></div>` : ""}
           <form id="manual-pay-form">
             <div class="field-row">
-              <div class="field"><label>${es ? "Empresa" : "Company"}</label><input id="p-comp" required value="${ed ? esc(ed.company_name) : ""}" placeholder="Tech Iberia S.L."/></div>
-              <div class="field"><label>CIF</label><input id="p-cif" value="${ed ? esc(ed.company_cif || "") : ""}" placeholder="B12345678"/></div>
+              <div class="field"><label>${es ? "Empresa" : "Company"}</label><input id="p-comp" required value="${ed ? esc(ed.company_name) : ""}" placeholder="${es ? "Mi Empresa S.L." : "My Company Ltd."}"/></div>
+              <div class="field"><label>CIF</label><input id="p-cif" value="${ed ? esc(ed.company_cif || "") : ""}" placeholder="B00000000"/></div>
               <div class="field"><label>${es ? "Año" : "Year"}</label><input id="p-year" type="number" required value="${ed ? ed.year : state.year}"/></div>
               <div class="field"><label>${es ? "Mes" : "Month"}</label><input id="p-month" type="number" min="1" max="12" required value="${ed ? ed.month : new Date().getMonth() + 1}"/></div>
             </div>
             <div class="field-row">
               <div class="field"><label>${es ? "Bruto (€)" : "Gross (€)"}</label><input id="p-gross" type="number" step="0.01" min="0" required value="${ed ? ed.gross_salary : ""}"/></div>
-              <div class="field"><label>${es ? "Neto (€)" : "Net (€)"}</label><input id="p-net" type="number" step="0.01" min="0" required value="${ed ? ed.net_salary : ""}"/></div>
+              <div class="field"><label>${es ? "Seg. Social (€)" : "Social Sec. (€)"}</label><input id="p-ss" type="number" step="0.01" min="0" required value="${ed ? ed.ss_contribution : ""}"/></div>
               <div class="field"><label>IRPF (€)</label><input id="p-irpf" type="number" step="0.01" min="0" required value="${ed ? ed.irpf_amount : ""}"/></div>
               <div class="field"><label>% IRPF</label><input id="p-rate" type="number" step="0.01" min="0" max="60" required value="${ed ? ed.irpf_rate : ""}"/></div>
             </div>
             <div class="field-row">
-              <div class="field"><label>${es ? "Seg. Social (€)" : "Social Sec. (€)"}</label><input id="p-ss" type="number" step="0.01" min="0" required value="${ed ? ed.ss_contribution : ""}"/></div>
+              <div class="field"><label>${es ? "Neto (€)" : "Net (€)"}</label><input id="p-net" type="number" step="0.01" min="0" required value="${ed ? ed.net_salary : ""}"/></div>
               <div class="field"><label>${es ? "Exento Art. 42 (€)" : "Exempt Flex (€)"}</label><input id="p-flex" type="number" step="0.01" min="0" value="${ed ? (ed.flexible_exempt_amount || 0) : 0}"/></div>
               <div class="field"><label>${es ? "Incluye Paga Extra" : "Includes Extra Pay"}</label><select id="p-extra"><option value="0" ${!ed || !ed.is_extra_pay ? "selected" : ""}>${es ? "No (Mensual)" : "No (Regular)"}</option><option value="1" ${ed && ed.is_extra_pay ? "selected" : ""}>${es ? "Sí (Paga Extra)" : "Yes (Extra Pay)"}</option></select></div>
               <button class="btn btn-primary btn-sm" type="submit">${ed ? (es ? "💾 Guardar" : "💾 Save") : (es ? "➕ Guardar nómina" : "➕ Save payslip")}</button>
@@ -817,7 +1060,10 @@ function renderProfileView(es) {
               <div class="field"><label>${es ? "Descendientes a cargo" : "Dependents"}</label><input id="pf-dep" type="number" min="0" max="10" value="${u.dependents_count || 0}"/></div>
               <div class="field"><label>${es ? "Régimen Ley Beckham (24%)" : "Beckham Regime (24%)"}</label><select id="pf-beck"><option value="0" ${!u.is_beckham_regime ? "selected" : ""}>No</option><option value="1" ${u.is_beckham_regime ? "selected" : ""}>Sí</option></select></div>
             </div>
-            <button class="btn btn-primary btn-sm" type="submit">💾 ${es ? "Actualizar perfil" : "Save profile"}</button>
+            <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" type="submit">💾 ${es ? "Actualizar perfil" : "Save profile"}</button>
+              <button id="replay-tour-btn" type="button" class="btn btn-secondary btn-sm">🧭 ${es ? "Ver visita guiada" : "Replay tour"}</button>
+            </div>
           </form>
         ` : ""}
       </div>
@@ -937,6 +1183,62 @@ function renderAdminView(es) {
 
 function renderModals(es) {
   let html = "";
+
+  // 1-Step Onboarding Modal for new Google OAuth users missing a Spanish NIF
+  if (!state.isDemo && state.user && state.user.nif && state.user.nif.startsWith("TMP")) {
+    html += `
+    <div class="modal-backdrop">
+      <div class="modal-card">
+        <h3>✨ ${es ? "Completa tu perfil fiscal (1 paso)" : "Complete your tax profile (1 step)"}</h3>
+        <p style="font-size:0.86rem;color:var(--muted);margin:0.5rem 0 0.9rem;">${es ? "Has entrado con Google. Necesitamos tu NIF/NIE (validado con Módulo 23 y cifrado en reposo) y tu Comunidad Autónoma para verificar tus nóminas y calcular tu IRPF real." : "You signed in with Google. We need your Spanish NIF/NIE (encrypted at rest) and Autonomous Region to verify your payslips and compute exact IRPF."}</p>
+        <form id="onboard-nif-form">
+          <div class="field"><label>NIF / NIE</label><input id="ob-nif" required placeholder="12345678Z"/><div id="ob-nif-hint" class="nif-hint"></div></div>
+          <div class="field"><label>${es ? "Comunidad Autónoma" : "Autonomous Region"}</label><select id="ob-region">${REGIONS.map((r) => `<option ${r === "Madrid" ? "selected" : ""}>${r}</option>`).join("")}</select></div>
+          <button class="btn btn-primary" type="submit">✅ ${es ? "Guardar y entrar" : "Save & continue"}</button>
+        </form>
+      </div>
+    </div>`;
+    return html;
+  }
+
+  // Interactive 5-step Onboarding Tour Modal
+  if (state.tourStep !== null) {
+    const steps = es ? [
+      ["👋 Bienvenido a FiscalTracker", "Tu centro de control salarial y fiscal en España. Recuerda que arriba a la derecha tienes el botón <strong>👁️ Modo Privacidad</strong> (o la tecla <code>P</code>) para difuminar importes y NIF al instante."],
+      ["📄 Nóminas PDF y Paga Extra", "En <strong>Nóminas</strong> puedes arrastrar un año entero de PDFs (o importar desde Google Drive). Se procesan en memoria y se descartan al instante. Además puedes activar el interruptor <strong>★ Paga Extra</strong> sin distorsionar tu proyección anual."],
+      ["📊 Dashboard, Semáforo y Simulador", "En <strong>Dashboard</strong> verás tus gráficos mensuales, Semáforo IRPF, ajuste del Modelo 145, comparador de nuevas ofertas salariales y exportación directa a <strong>PDF Modelo 100</strong> y <strong>Excel</strong>."],
+      ["⏱️ Guardias y 🏦 Plan de Pensiones", "Audita tus guardias (por hora o por día, festivos españoles y `.ics`) con desglose día a día y borrador RRHH, y calcula el ahorro real de IRPF de tus aportaciones a planes de pensiones (con importación CSV)."],
+      ["🛡️ Seguridad de Grado Bancario", "En <strong>Seguridad</strong> puedes activar 2FA (Microsoft/Google Authenticator), editar tu perfil fiscal, exportar todos tus datos en JSON (Art. 20 RGPD) o eliminar tu cuenta permanentemente (Art. 17)."],
+    ] : [
+      ["👋 Welcome to FiscalTracker", "Your Spanish payroll & IRPF command center. Click <strong>👁️ Privacy Mode</strong> (top-right, or press <code>P</code>) anytime to blur amounts and tax IDs instantly."],
+      ["📄 PDF Payslips & Extra Pay", "In <strong>Payslips</strong>, drag & drop an entire year of PDFs (or pick from Google Drive). Files are parsed in memory and discarded immediately. Toggle <strong>★ Extra Pay</strong> per payslip without distorting annual projections."],
+      ["📊 Dashboard, Traffic Light & Simulator", "Track monthly breakdowns, IRPF retention status, Modelo 145 tips, job offer comparisons, and one-click <strong>AEAT PDF</strong> and <strong>Excel</strong> exports."],
+      ["⏱️ On-Call & 🏦 Pension Plan", "Audit standby/overtime shifts (hourly or daily, Spanish holidays & `.ics`) with day-by-day tables, and calculate real IRPF savings from pension contributions (with CSV import)."],
+      ["🛡️ Bank-Grade Security & GDPR", "Enable 2FA TOTP, edit your tax profile, export all data as JSON (GDPR Art. 20), or erase your account permanently (Art. 17) under <strong>Security</strong>."],
+    ];
+    const idx = Math.max(0, Math.min(steps.length - 1, state.tourStep));
+    const [title, desc] = steps[idx];
+    html += `
+    <div class="modal-backdrop" id="tour-modal-bg">
+      <div class="modal-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+          <h3>${title}</h3>
+          <span class="badge-muted">${idx + 1} / ${steps.length}</span>
+        </div>
+        <div class="tour-dots">${steps.map((_, i) => `<div class="tour-dot ${i <= idx ? "active" : ""}"></div>`).join("")}</div>
+        <p style="font-size:0.9rem;color:#CBD5E1;margin:0.85rem 0 1.25rem;line-height:1.6;">${desc}</p>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+          <button id="tour-skip" class="btn btn-secondary btn-sm">${es ? "Saltar" : "Skip"}</button>
+          <div style="display:flex;gap:0.5rem;">
+            ${idx > 0 ? `<button id="tour-prev" class="btn btn-secondary btn-sm">← ${es ? "Atrás" : "Back"}</button>` : ""}
+            <button id="tour-next" class="btn btn-primary btn-sm">${idx === steps.length - 1 ? (es ? "¡Empezar!" : "Get started!") : (es ? "Siguiente →" : "Next →")}</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // Payroll Quick-View Modal
   const vp = state.viewingPayroll;
   if (vp) {
     let vars = [];
@@ -965,6 +1267,8 @@ function renderModals(es) {
       </div>
     </div>`;
   }
+
+  // Account Deletion Confirmation Modal
   if (state.deleteModalOpen) {
     html += `
     <div class="modal-backdrop" id="del-modal-bg">
@@ -981,6 +1285,22 @@ function renderModals(es) {
       </div>
     </div>`;
   }
+
+  // Reusable dark FinTech Confirmation Modal (replaces native confirm())
+  if (state.confirmModal) {
+    html += `
+    <div class="modal-backdrop" id="confirm-modal-bg">
+      <div class="modal-card" style="max-width:440px;">
+        <h3>${esc(state.confirmModal.title)}</h3>
+        <p style="font-size:0.88rem;color:var(--muted);margin:0.65rem 0 1.15rem;">${esc(state.confirmModal.body)}</p>
+        <div style="display:flex;gap:0.6rem;justify-content:flex-end;">
+          <button type="button" class="btn btn-secondary btn-sm" id="confirm-no">${es ? "Cancelar" : "Cancel"}</button>
+          <button type="button" class="btn btn-danger btn-sm" id="confirm-yes">${es ? "Confirmar" : "Confirm"}</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
   return html;
 }
 
@@ -1017,7 +1337,8 @@ function renderApp() {
         <select id="year-select" aria-label="${es ? "Ejercicio fiscal" : "Fiscal year"}" class="year-select">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${es ? "Ejercicio" : "Fiscal year"} ${y}</option>`; }).join("")}</select>
       </div>
       ${navs.map(([id, icon, lbl]) => `<button class="nav-item ${state.view === id ? "active" : ""}" data-nav="${id}">${icon} ${lbl}</button>`).join("")}
-      <div style="margin-top:auto;">
+      <div style="margin-top:auto;display:grid;gap:0.45rem;">
+        ${state.installPrompt ? `<button id="install-pwa-btn" class="btn btn-secondary btn-sm" style="width:100%;">📲 ${es ? "Instalar App" : "Install App"}</button>` : ""}
         <button id="exit-btn" class="btn btn-danger btn-sm" style="width:100%;">${state.isDemo ? (es ? "Salir de Demo" : "Exit Demo") : (es ? "Cerrar sesión" : "Sign out")}</button>
       </div>
     </aside>
@@ -1025,10 +1346,11 @@ function renderApp() {
     <main class="main-area">
       <div class="topbar">
         <h2>${navs.find((n) => n[0] === state.view)[2]} · ${state.year}</h2>
-        <div style="display:flex;gap:0.5rem;align-items:center;">
+        <div style="display:flex;gap:0.45rem;align-items:center;">
           <select id="m-year-select" class="year-select mobile-only" style="width:auto;margin-top:0;height:34px;padding:0.2rem 1.7rem 0.2rem 0.65rem;" aria-label="${es ? "Ejercicio" : "Year"}">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${y}</option>`; }).join("")}</select>
           <button id="m-lang-btn" class="btn btn-secondary btn-sm">${state.lang.toUpperCase()}</button>
-          <button id="m-privacy-btn" class="btn btn-secondary btn-sm" title="${es ? "Modo Privacidad" : "Privacy Mode"}">${state.privacy ? "🙈" : "👁️"}</button>
+          <button id="m-privacy-btn" class="btn btn-secondary btn-sm" title="${es ? "Modo Privacidad (tecla P)" : "Privacy Mode (P key)"}">${state.privacy ? "🙈" : "👁️"}</button>
+          <button id="m-exit-btn" class="btn btn-danger btn-sm mobile-only" title="${state.isDemo ? (es ? "Salir de Demo" : "Exit Demo") : (es ? "Cerrar sesión" : "Sign out")}">🚪</button>
         </div>
       </div>
       ${state.isDemo ? `<div class="alert alert-ok">🧪 <strong>Sandbox Demo 2.0:</strong> ${es ? "Datos sintéticos en memoria (2 pagadores, guardia con discrepancia, comparativa interanual y plan de pensiones)." : "In-memory synthetic data (2 payers, on-call discrepancy, YoY history & pension plan)."}</div>` : ""}
@@ -1041,6 +1363,7 @@ function renderApp() {
   </div>
   ${renderModals(es)}`;
 
+  // Navigation & Global controls
   document.querySelectorAll("[data-nav]").forEach((el) => {
     el.onclick = async () => {
       state.view = el.getAttribute("data-nav");
@@ -1053,27 +1376,108 @@ function renderApp() {
     };
   });
 
+  const doExit = async () => {
+    if (!state.isDemo) await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
+    state.isDemo = false; state.user = null; state.tourStep = null; render();
+  };
   document.getElementById("m-privacy-btn").onclick = togglePrivacy;
   document.getElementById("m-lang-btn").onclick = () => { state.lang = state.lang === "es" ? "en" : "es"; render(); };
-  document.getElementById("exit-btn").onclick = async () => {
-    if (!state.isDemo) await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
-    state.isDemo = false; state.user = null; render();
-  };
+  document.getElementById("exit-btn").onclick = doExit;
+  const mExit = document.getElementById("m-exit-btn");
+  if (mExit) mExit.onclick = doExit;
 
+  const installBtn = document.getElementById("install-pwa-btn");
+  if (installBtn && state.installPrompt) {
+    installBtn.onclick = async () => {
+      state.installPrompt.prompt();
+      await state.installPrompt.userChoice;
+      state.installPrompt = null;
+      render();
+    };
+  }
+
+  const onYearChange = async (val) => {
+    state.year = Number(val);
+    await loadWorkspace();
+    render();
+  };
   const yearSel = document.getElementById("year-select");
-  if (yearSel) {
-    yearSel.onchange = async () => {
-      state.year = Number(yearSel.value);
-      await loadWorkspace(); render();
-    };
-  }
+  if (yearSel) yearSel.onchange = () => onYearChange(yearSel.value);
   const mYearSel = document.getElementById("m-year-select");
-  if (mYearSel) {
-    mYearSel.onchange = async () => {
-      state.year = Number(mYearSel.value);
-      await loadWorkspace(); render();
+  if (mYearSel) mYearSel.onchange = () => onYearChange(mYearSel.value);
+
+  // Onboarding NIF modal (Google new users)
+  const obForm = document.getElementById("onboard-nif-form");
+  if (obForm) {
+    const obNif = document.getElementById("ob-nif");
+    const obHint = document.getElementById("ob-nif-hint");
+    obNif.oninput = () => {
+      const val = obNif.value.trim();
+      if (!val) { obHint.textContent = ""; return; }
+      const ok = validateNif(val);
+      obHint.className = `nif-hint ${ok ? "nif-ok" : "nif-bad"}`;
+      obHint.textContent = ok ? "✓ NIF/NIE válido" : "✗ Formato o letra incorrecta";
+    };
+    obForm.onsubmit = async (e) => {
+      e.preventDefault();
+      await withBusy(e.submitter, es ? "Guardando…" : "Saving…", async () => {
+        try {
+          await api("/api/v1/auth/profile", {
+            method: "PATCH",
+            body: JSON.stringify({ nif: obNif.value, autonomous_region: document.getElementById("ob-region").value }),
+          });
+          toast(es ? "Perfil fiscal completado." : "Tax profile completed.", "ok");
+          await loadWorkspace(); render();
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
+
+  // Tour Modal handlers
+  const finishTour = () => { localStorage.setItem("ft_tour_done", "1"); state.tourStep = null; render(); };
+  const tourSkip = document.getElementById("tour-skip");
+  if (tourSkip) tourSkip.onclick = finishTour;
+  const tourPrev = document.getElementById("tour-prev");
+  if (tourPrev) tourPrev.onclick = () => { state.tourStep = Math.max(0, state.tourStep - 1); render(); };
+  const tourNext = document.getElementById("tour-next");
+  if (tourNext) {
+    tourNext.onclick = () => {
+      if (state.tourStep >= 4) finishTour();
+      else { state.tourStep += 1; render(); }
+    };
+  }
+
+  // Reusable Confirm Modal handlers
+  const cNo = document.getElementById("confirm-no");
+  if (cNo) cNo.onclick = () => { state.confirmModal = null; render(); };
+  const cYes = document.getElementById("confirm-yes");
+  if (cYes && state.confirmModal) {
+    cYes.onclick = async () => {
+      const fn = state.confirmModal.onConfirm;
+      state.confirmModal = null;
+      render();
+      await fn();
+    };
+  }
+
+  // Empty state buttons
+  const goPay = document.getElementById("empty-go-pay");
+  if (goPay) goPay.onclick = () => { state.view = "payrolls"; render(); };
+  const openTour = document.getElementById("empty-open-tour");
+  if (openTour) openTour.onclick = () => { state.tourStep = 0; render(); };
+  const generateSample = async (btn) => {
+    await withBusy(btn, es ? "Generando PDF…" : "Generating PDF…", async () => {
+      try {
+        await api(`/api/v1/payrolls/sample?year=${state.year}&month=${new Date().getMonth() + 1}`, { method: "POST" });
+        await loadWorkspace(); render();
+        toast(es ? "Nómina PDF de muestra generada y procesada." : "Sample PDF payslip generated & parsed.", "ok");
+      } catch (err) { toast(err.message, "err"); }
+    });
+  };
+  const emptySample = document.getElementById("empty-sample-pdf");
+  if (emptySample) emptySample.onclick = (e) => generateSample(e.currentTarget);
+  const paySample = document.getElementById("pay-sample-btn");
+  if (paySample) paySample.onclick = (e) => generateSample(e.currentTarget);
 
   // Dashboard simulator & offer comparator
   const simForm = document.getElementById("sim-form");
@@ -1088,30 +1492,37 @@ function renderApp() {
         const simGross = baseGross * (1 + chg / 100) + bonus;
         const rate = customIrpf ? Number(customIrpf) / 100 : Number(state.summary.effective_irpf_rate || 20) / 100;
         const liab = simGross * rate;
-        const deltaNet = (simGross - baseGross) * (1 - rate);
         state.simResult = {
           simulated_annual_gross: simGross.toFixed(2),
           simulated_irpf_liability: liab.toFixed(2),
           simulated_renta_delta: (Number(state.summary.projected_annual_irpf_withheld || 0) - liab).toFixed(2),
-          delta_annual_net: deltaNet.toFixed(2),
+          delta_annual_net: ((simGross - baseGross) * (1 - rate)).toFixed(2),
         };
-        render();
-        return;
+        render(); return;
       }
-      try {
-        const res = await api("/api/v1/fiscal/simulate", {
-          method: "POST",
-          body: JSON.stringify({
-            year: state.year,
-            salary_change_pct: String(chg),
-            extra_bonus_eur: String(bonus),
-            custom_irpf_rate_pct: customIrpf || null,
-          }),
-        });
-        state.simResult = res.simulation;
-        render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Simulando…" : "Simulating…", async () => {
+        try {
+          const res = await api("/api/v1/fiscal/simulate", {
+            method: "POST",
+            body: JSON.stringify({
+              year: state.year,
+              salary_change_pct: String(chg),
+              extra_bonus_eur: String(bonus),
+              custom_irpf_rate_pct: customIrpf || null,
+            }),
+          });
+          state.simResult = res.simulation; render();
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
+  }
+  const copySimBtn = document.getElementById("copy-sim-btn");
+  if (copySimBtn && state.simResult) {
+    copySimBtn.onclick = () =>
+      copyText(
+        `FiscalTracker (${state.year}) — Bruto simulado: ${eur(state.simResult.simulated_annual_gross)} | IRPF anual: ${eur(state.simResult.simulated_irpf_liability)} | Delta neto anual: ${eur(state.simResult.delta_annual_net)}`,
+        es ? "Resumen de simulación copiado." : "Simulation summary copied.",
+      );
   }
   const offerForm = document.getElementById("offer-form");
   if (offerForm) {
@@ -1120,30 +1531,40 @@ function renderApp() {
       const cur = document.getElementById("off-cur").value;
       const nw = document.getElementById("off-new").value;
       if (state.isDemo) {
-        const cNet = Number(cur) * 0.72;
-        const nNet = Number(nw) * 0.70;
-        const pays = state.user.annual_payments || 12;
+        const cNet = Number(cur) * 0.72, nNet = Number(nw) * 0.70, pays = state.user.annual_payments || 12;
         state.offerResult = {
           current_monthly_net: (cNet / pays).toFixed(2),
           offer_monthly_net: (nNet / pays).toFixed(2),
           monthly_net_delta: ((nNet - cNet) / pays).toFixed(2),
           offer_effective_irpf_pct: "23.50",
         };
-        render();
-        return;
+        render(); return;
       }
-      try {
-        const res = await api("/api/v1/fiscal/compare-offer", {
-          method: "POST",
-          body: JSON.stringify({ current_annual_gross: cur, offer_annual_gross: nw }),
-        });
-        state.offerResult = res.comparison;
-        render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Comparando…" : "Comparing…", async () => {
+        try {
+          const res = await api("/api/v1/fiscal/compare-offer", {
+            method: "POST",
+            body: JSON.stringify({ current_annual_gross: cur, offer_annual_gross: nw }),
+          });
+          state.offerResult = res.comparison; render();
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
+  }
+  const copyOfferBtn = document.getElementById("copy-offer-btn");
+  if (copyOfferBtn && state.offerResult) {
+    copyOfferBtn.onclick = () =>
+      copyText(
+        `Comparativa Oferta — Neto/mes actual: ${eur(state.offerResult.current_monthly_net)} → Oferta: ${eur(state.offerResult.offer_monthly_net)} (+${eur(state.offerResult.monthly_net_delta)}/mes, IRPF efectivo ${pct(state.offerResult.offer_effective_irpf_pct)})`,
+        es ? "Comparativa de oferta copiada." : "Offer comparison copied.",
+      );
   }
 
   // On-Call handlers
+  const copyHrBtn = document.getElementById("copy-hr-btn");
+  if (copyHrBtn && state.oncallAudit && state.oncallAudit.hr_claim_draft) {
+    copyHrBtn.onclick = () => copyText(state.oncallAudit.hr_claim_draft, es ? "Borrador RRHH copiado al portapapeles." : "HR draft copied to clipboard.");
+  }
   const ocMonthSel = document.getElementById("oc-month-sel");
   if (ocMonthSel) {
     ocMonthSel.onchange = async () => {
@@ -1169,26 +1590,29 @@ function renderApp() {
   if (ocCfgForm) {
     ocCfgForm.onsubmit = async (e) => {
       e.preventDefault();
-      try {
-        await api("/api/v1/oncall/config", {
-          method: "PUT",
-          body: JSON.stringify({
-            base_annual_salary: document.getElementById("cfg-base").value,
-            annual_convention_hours: document.getElementById("cfg-hrs").value,
-            overtime_weekday_multiplier: document.getElementById("cfg-m-wd").value,
-            overtime_saturday_multiplier: document.getElementById("cfg-m-sat").value,
-            overtime_holiday_multiplier: document.getElementById("cfg-m-hol").value,
-            standby_billing_mode: document.getElementById("cfg-mode").value,
-            standby_hourly_rate: "0.00",
-            standby_weekday_rate: document.getElementById("cfg-st-wd").value,
-            standby_saturday_rate: document.getElementById("cfg-st-sat").value,
-            standby_sunday_holiday_rate: document.getElementById("cfg-st-hol").value,
-            standby_special_holiday_rate: document.getElementById("cfg-st-sp").value,
-            payroll_lag_months: Number(document.getElementById("cfg-lag").value),
-          }),
-        });
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Guardando…" : "Saving…", async () => {
+        try {
+          await api("/api/v1/oncall/config", {
+            method: "PUT",
+            body: JSON.stringify({
+              base_annual_salary: document.getElementById("cfg-base").value,
+              annual_convention_hours: document.getElementById("cfg-hrs").value,
+              overtime_weekday_multiplier: document.getElementById("cfg-m-wd").value,
+              overtime_saturday_multiplier: document.getElementById("cfg-m-sat").value,
+              overtime_holiday_multiplier: document.getElementById("cfg-m-hol").value,
+              standby_billing_mode: document.getElementById("cfg-mode").value,
+              standby_hourly_rate: "0.00",
+              standby_weekday_rate: document.getElementById("cfg-st-wd").value,
+              standby_saturday_rate: document.getElementById("cfg-st-sat").value,
+              standby_sunday_holiday_rate: document.getElementById("cfg-st-hol").value,
+              standby_special_holiday_rate: document.getElementById("cfg-st-sp").value,
+              payroll_lag_months: Number(document.getElementById("cfg-lag").value),
+            }),
+          });
+          await loadWorkspace(); render();
+          toast(es ? "Tarifas de guardia guardadas." : "On-call rates saved.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
   bindDropzone("ics-drop", "ics-file", "ics-file-name");
@@ -1197,90 +1621,146 @@ function renderApp() {
     icsForm.onsubmit = async (e) => {
       e.preventDefault();
       const files = document.getElementById("ics-file").files;
-      if (!files.length) return alert(es ? "Selecciona un archivo .ics." : "Select an .ics file.");
+      if (!files.length) return toast(es ? "Selecciona un archivo .ics." : "Select an .ics file.", "warn");
       const fd = new FormData();
       fd.append("file", files[0]);
-      try {
-        await api("/api/v1/oncall/import-ics", { method: "POST", body: fd });
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Importando…" : "Importing…", async () => {
+        try {
+          const res = await api("/api/v1/oncall/import-ics", { method: "POST", body: fd });
+          await loadWorkspace(); render();
+          toast(es ? `Importados ${res.imported_count} turno(s) del calendario.` : `Imported ${res.imported_count} shift(s).`, "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
+    };
+  }
+  const wkForm = document.getElementById("week-shift-form");
+  if (wkForm) {
+    wkForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const startStr = document.getElementById("wk-start-date").value;
+      const startDt = new Date(`${startStr}T08:00:00`);
+      const endDt = new Date(startDt.getTime() + 7 * 24 * 3600 * 1000 - 60 * 1000);
+      await withBusy(e.submitter, es ? "Añadiendo…" : "Adding…", async () => {
+        try {
+          await api("/api/v1/oncall/shifts", {
+            method: "POST",
+            body: JSON.stringify({
+              shift_type: "standby",
+              starts_at: startDt.toISOString(),
+              ends_at: endDt.toISOString(),
+              source: "manual",
+              notes: es ? "Semana completa (7 días)" : "Full week (7 days)",
+            }),
+          });
+          await loadWorkspace(); render();
+          toast(es ? "Semana de guardia (7 días) añadida." : "7-day on-call week added.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
   const shForm = document.getElementById("shift-form");
   if (shForm) {
     shForm.onsubmit = async (e) => {
       e.preventDefault();
-      try {
-        await api("/api/v1/oncall/shifts", {
-          method: "POST",
-          body: JSON.stringify({
-            shift_type: document.getElementById("sh-type").value,
-            starts_at: new Date(document.getElementById("sh-start").value).toISOString(),
-            ends_at: new Date(document.getElementById("sh-end").value).toISOString(),
-            source: "manual",
-          }),
-        });
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Guardando…" : "Saving…", async () => {
+        try {
+          await api("/api/v1/oncall/shifts", {
+            method: "POST",
+            body: JSON.stringify({
+              shift_type: document.getElementById("sh-type").value,
+              starts_at: new Date(document.getElementById("sh-start").value).toISOString(),
+              ends_at: new Date(document.getElementById("sh-end").value).toISOString(),
+              source: "manual",
+            }),
+          });
+          await loadWorkspace(); render();
+          toast(es ? "Turno registrado." : "Shift added.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
   const coForm = document.getElementById("co-form");
   if (coForm) {
     coForm.onsubmit = async (e) => {
       e.preventDefault();
-      try {
-        await api("/api/v1/oncall/callouts", {
-          method: "POST",
-          body: JSON.stringify({
-            starts_at: new Date(document.getElementById("co-start").value).toISOString(),
-            ends_at: new Date(document.getElementById("co-end").value).toISOString(),
-            is_billable_overtime: true,
-            resolution_notes: document.getElementById("co-note").value,
-          }),
-        });
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Guardando…" : "Saving…", async () => {
+        try {
+          await api("/api/v1/oncall/callouts", {
+            method: "POST",
+            body: JSON.stringify({
+              starts_at: new Date(document.getElementById("co-start").value).toISOString(),
+              ends_at: new Date(document.getElementById("co-end").value).toISOString(),
+              is_billable_overtime: true,
+              resolution_notes: document.getElementById("co-note").value,
+            }),
+          });
+          await loadWorkspace(); render();
+          toast(es ? "Hora extra / intervención registrada." : "Overtime logged.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
   document.querySelectorAll("[data-del-sh]").forEach((b) => {
-    b.onclick = async () => {
+    b.onclick = () => askConfirm(es ? "Eliminar turno" : "Delete shift", es ? "¿Quieres eliminar este turno de guardia?" : "Delete this on-call shift?", async () => {
       try {
         await api(`/api/v1/oncall/shifts/${b.getAttribute("data-del-sh")}`, { method: "DELETE" });
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
-    };
+        await loadWorkspace(); render(); toast(es ? "Turno eliminado." : "Shift deleted.", "ok");
+      } catch (err) { toast(err.message, "err"); }
+    });
   });
   document.querySelectorAll("[data-del-co]").forEach((b) => {
-    b.onclick = async () => {
+    b.onclick = () => askConfirm(es ? "Eliminar intervención" : "Delete call-out", es ? "¿Quieres eliminar esta hora extra?" : "Delete this overtime entry?", async () => {
       try {
         await api(`/api/v1/oncall/callouts/${b.getAttribute("data-del-co")}`, { method: "DELETE" });
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
-    };
+        await loadWorkspace(); render(); toast(es ? "Intervención eliminada." : "Call-out deleted.", "ok");
+      } catch (err) { toast(err.message, "err"); }
+    });
   });
 
-  // Pensions handlers
+  // Pensions handlers + CSV import
+  bindDropzone("pen-csv-drop", "pen-csv-file", "pen-csv-name");
+  const penCsvForm = document.getElementById("pen-csv-form");
+  if (penCsvForm) {
+    penCsvForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const files = document.getElementById("pen-csv-file").files;
+      if (!files.length) return toast(es ? "Selecciona un archivo CSV." : "Select a CSV file.", "warn");
+      const fd = new FormData();
+      fd.append("file", files[0]);
+      fd.append("year", String(state.year));
+      await withBusy(e.submitter, es ? "Importando…" : "Importing…", async () => {
+        try {
+          const res = await api("/api/v1/pensions/import-csv", { method: "POST", body: fd });
+          await loadWorkspace(); render();
+          toast(es ? `Importadas ${res.imported_count} aportaciones.` : `Imported ${res.imported_count} contributions.`, "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
+    };
+  }
   const penForm = document.getElementById("pen-form");
   if (penForm) {
     penForm.onsubmit = async (e) => {
       e.preventDefault();
       const ed = state.editingPension;
       const dateVal = document.getElementById("pen-date").value;
-      try {
-        await api(ed ? `/api/v1/pensions/${ed.id}` : "/api/v1/pensions", {
-          method: ed ? "PUT" : "POST",
-          body: JSON.stringify({
-            fiscal_year: ed ? ed.fiscal_year : Number(dateVal.slice(0, 4)) || state.year,
-            contribution_date: dateVal,
-            plan_type: document.getElementById("pen-type").value,
-            amount: document.getElementById("pen-amt").value,
-            provider_name: document.getElementById("pen-prov").value,
-            notes: ed ? ed.notes : "",
-          }),
-        });
-      } catch (err) { alert(err.message); return; }
-      state.editingPension = null;
-      await loadWorkspace(); render();
+      await withBusy(e.submitter, es ? "Guardando…" : "Saving…", async () => {
+        try {
+          await api(ed ? `/api/v1/pensions/${ed.id}` : "/api/v1/pensions", {
+            method: ed ? "PUT" : "POST",
+            body: JSON.stringify({
+              fiscal_year: ed ? ed.fiscal_year : Number(dateVal.slice(0, 4)) || state.year,
+              contribution_date: dateVal,
+              plan_type: document.getElementById("pen-type").value,
+              amount: document.getElementById("pen-amt").value,
+              provider_name: document.getElementById("pen-prov").value,
+              notes: ed ? ed.notes : "",
+            }),
+          });
+          state.editingPension = null;
+          await loadWorkspace(); render();
+          toast(es ? "Aportación guardada." : "Contribution saved.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
   const penCancel = document.getElementById("pen-cancel-edit");
@@ -1292,31 +1772,70 @@ function renderApp() {
     };
   });
   document.querySelectorAll("[data-del-pen]").forEach((b) => {
-    b.onclick = async () => {
-      if (!confirm(es ? "¿Eliminar esta aportación?" : "Delete this contribution?")) return;
-      await api(`/api/v1/pensions/${b.getAttribute("data-del-pen")}`, { method: "DELETE" });
-      if (state.editingPension && state.editingPension.id === b.getAttribute("data-del-pen")) state.editingPension = null;
-      await loadWorkspace(); render();
-    };
+    b.onclick = () => askConfirm(es ? "Eliminar aportación" : "Delete contribution", es ? "¿Quieres eliminar esta aportación del plan de pensiones?" : "Delete this pension contribution?", async () => {
+      try {
+        await api(`/api/v1/pensions/${b.getAttribute("data-del-pen")}`, { method: "DELETE" });
+        if (state.editingPension && state.editingPension.id === b.getAttribute("data-del-pen")) state.editingPension = null;
+        await loadWorkspace(); render(); toast(es ? "Aportación eliminada." : "Contribution deleted.", "ok");
+      } catch (err) { toast(err.message, "err"); }
+    });
   });
 
-  // Payroll handlers
+  // Payroll handlers + Drive Picker + Manual Auto-Calc
   bindDropzone("pdf-drop", "pdf-files", "pdf-file-names");
+  const driveBtn = document.getElementById("drive-picker-btn");
+  if (driveBtn) driveBtn.onclick = () => openGoogleDrivePicker(es);
+
   const bulkForm = document.getElementById("bulk-pdf-form");
   if (bulkForm) {
     bulkForm.onsubmit = async (e) => {
       e.preventDefault();
       const files = document.getElementById("pdf-files").files;
-      if (!files.length) return alert(es ? "Selecciona uno o más PDFs." : "Select one or more PDF files.");
+      if (!files.length) return toast(es ? "Selecciona uno o más PDFs." : "Select one or more PDF files.", "warn");
       const fd = new FormData();
       for (const f of files) fd.append("files", f);
-      try {
-        const res = await api("/api/v1/payrolls/upload", { method: "POST", body: fd });
-        state.bulkUploadReport = res.results || [];
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Procesando PDFs…" : "Processing PDFs…", async () => {
+        try {
+          const res = await api("/api/v1/payrolls/upload", { method: "POST", body: fd });
+          state.bulkUploadReport = res.results || [];
+          await loadWorkspace(); render();
+          const okCount = state.bulkUploadReport.filter((x) => x.status === "saved").length;
+          toast(es ? `Procesadas ${okCount} de ${state.bulkUploadReport.length} nóminas.` : `Saved ${okCount} of ${state.bulkUploadReport.length} payslips.`, okCount ? "ok" : "warn");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
+  document.querySelectorAll("[data-focus-manual]").forEach((b) => {
+    b.onclick = () => {
+      const comp = document.getElementById("p-comp");
+      if (comp) { comp.focus(); comp.scrollIntoView({ behavior: "smooth", block: "center" }); }
+    };
+  });
+
+  // Smart auto-calc in Manual Payroll form
+  const pGross = document.getElementById("p-gross");
+  const pSs = document.getElementById("p-ss");
+  const pIrpf = document.getElementById("p-irpf");
+  const pRate = document.getElementById("p-rate");
+  const pNet = document.getElementById("p-net");
+  if (pGross && pSs && pIrpf && pRate && pNet) {
+    const autoCalc = () => {
+      const g = Number(pGross.value || 0);
+      const ss = Number(pSs.value || 0);
+      const ir = Number(pIrpf.value || 0);
+      if (g > 0 && ir >= 0 && document.activeElement !== pRate) {
+        pRate.value = ((ir / g) * 100).toFixed(2);
+      }
+      if (g > 0 && document.activeElement !== pNet) {
+        const net = Math.max(0, g - ss - ir);
+        pNet.value = net.toFixed(2);
+      }
+    };
+    pGross.oninput = autoCalc;
+    pSs.oninput = autoCalc;
+    pIrpf.oninput = autoCalc;
+  }
+
   const manPayForm = document.getElementById("manual-pay-form");
   if (manPayForm) {
     manPayForm.onsubmit = async (e) => {
@@ -1336,14 +1855,17 @@ function renderApp() {
         is_extra_pay: document.getElementById("p-extra").value === "1",
       };
       if (!ed) body.employee_nif = state.user.nif;
-      try {
-        await api(ed ? `/api/v1/payrolls/${ed.id}` : "/api/v1/payrolls", {
-          method: ed ? "PATCH" : "POST",
-          body: JSON.stringify(body),
-        });
-        state.editingPayroll = null;
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Guardando…" : "Saving…", async () => {
+        try {
+          await api(ed ? `/api/v1/payrolls/${ed.id}` : "/api/v1/payrolls", {
+            method: ed ? "PATCH" : "POST",
+            body: JSON.stringify(body),
+          });
+          state.editingPayroll = null;
+          await loadWorkspace(); render();
+          toast(es ? "Nómina guardada." : "Payslip saved.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
   const payCancel = document.getElementById("pay-cancel-edit");
@@ -1365,7 +1887,8 @@ function renderApp() {
       try {
         await api(`/api/v1/payrolls/${id}`, { method: "PATCH", body: JSON.stringify({ is_extra_pay: !p.is_extra_pay }) });
         await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+        toast(!p.is_extra_pay ? (es ? "Marcada como Paga Extra." : "Marked as Extra Pay.") : (es ? "Marcada como nómina mensual." : "Marked as regular payslip."), "ok");
+      } catch (err) { toast(err.message, "err"); }
     };
   });
   document.querySelectorAll("[data-edit-pay]").forEach((b) => {
@@ -1376,52 +1899,61 @@ function renderApp() {
     };
   });
   document.querySelectorAll("[data-del-pay]").forEach((b) => {
-    b.onclick = async (e) => {
+    b.onclick = (e) => {
       e.stopPropagation();
-      if (!confirm(es ? "¿Eliminar esta nómina?" : "Delete this payslip?")) return;
-      try {
-        await api(`/api/v1/payrolls/${b.getAttribute("data-del-pay")}`, { method: "DELETE" });
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+      askConfirm(es ? "Eliminar nómina" : "Delete payslip", es ? "¿Seguro que quieres eliminar esta nómina?" : "Are you sure you want to delete this payslip?", async () => {
+        try {
+          await api(`/api/v1/payrolls/${b.getAttribute("data-del-pay")}`, { method: "DELETE" });
+          await loadWorkspace(); render(); toast(es ? "Nómina eliminada." : "Payslip deleted.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   });
 
-  // Modal handlers
+  // Payroll Modal handlers
   const closePayModal = document.getElementById("close-pay-modal");
   if (closePayModal) closePayModal.onclick = () => { state.viewingPayroll = null; render(); };
   const payModalBg = document.getElementById("pay-modal-bg");
   if (payModalBg) payModalBg.onclick = (e) => { if (e.target === payModalBg) { state.viewingPayroll = null; render(); } };
   const mEditPay = document.getElementById("modal-edit-pay");
-  if (mEditPay) {
-    mEditPay.onclick = () => { state.editingPayroll = state.viewingPayroll; state.viewingPayroll = null; render(); };
-  }
+  if (mEditPay) mEditPay.onclick = () => { state.editingPayroll = state.viewingPayroll; state.viewingPayroll = null; render(); };
   const mDelPay = document.getElementById("modal-del-pay");
-  if (mDelPay) {
-    mDelPay.onclick = async () => {
-      if (!confirm(es ? "¿Eliminar esta nómina?" : "Delete this payslip?")) return;
-      await api(`/api/v1/payrolls/${state.viewingPayroll.id}`, { method: "DELETE" });
-      state.viewingPayroll = null; await loadWorkspace(); render();
+  if (mDelPay && state.viewingPayroll) {
+    mDelPay.onclick = () => {
+      const targetId = state.viewingPayroll.id;
+      state.viewingPayroll = null;
+      askConfirm(es ? "Eliminar nómina" : "Delete payslip", es ? "¿Seguro que quieres eliminar esta nómina?" : "Delete this payslip?", async () => {
+        try {
+          await api(`/api/v1/payrolls/${targetId}`, { method: "DELETE" });
+          await loadWorkspace(); render(); toast(es ? "Nómina eliminada." : "Payslip deleted.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
 
   // Profile, Password, 2FA, Sessions & GDPR Delete
+  const replayTour = document.getElementById("replay-tour-btn");
+  if (replayTour) replayTour.onclick = () => { state.tourStep = 0; render(); };
   const profForm = document.getElementById("prof-form");
   if (profForm) {
     profForm.onsubmit = async (e) => {
       e.preventDefault();
-      try {
-        await api("/api/v1/auth/profile", {
-          method: "PATCH",
-          body: JSON.stringify({
-            full_name: document.getElementById("pf-name").value,
-            autonomous_region: document.getElementById("pf-region").value,
-            annual_payments: Number(document.getElementById("pf-pays").value),
-            dependents_count: Number(document.getElementById("pf-dep").value),
-            is_beckham_regime: document.getElementById("pf-beck").value === "1",
-          }),
-        });
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Guardando…" : "Saving…", async () => {
+        try {
+          await api("/api/v1/auth/profile", {
+            method: "PATCH",
+            body: JSON.stringify({
+              full_name: document.getElementById("pf-name").value,
+              autonomous_region: document.getElementById("pf-region").value,
+              annual_payments: Number(document.getElementById("pf-pays").value),
+              dependents_count: Number(document.getElementById("pf-dep").value),
+              is_beckham_regime: document.getElementById("pf-beck").value === "1",
+            }),
+          });
+          await loadWorkspace(); render();
+          toast(es ? "Perfil fiscal actualizado." : "Tax profile updated.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
   const pwdForm = document.getElementById("pwd-form");
@@ -1430,53 +1962,63 @@ function renderApp() {
       e.preventDefault();
       const nw = document.getElementById("pw-new").value;
       if (nw !== document.getElementById("pw-conf").value) {
-        return alert(es ? "Las contraseñas nuevas no coinciden." : "New passwords do not match.");
+        return toast(es ? "Las contraseñas nuevas no coinciden." : "New passwords do not match.", "err");
       }
-      try {
-        await api("/api/v1/auth/change-password", {
-          method: "POST",
-          body: JSON.stringify({ current_password: document.getElementById("pw-cur").value, new_password: nw }),
-        });
-        alert(es ? "Contraseña actualizada correctamente." : "Password updated successfully.");
-        pwdForm.reset();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Actualizando…" : "Updating…", async () => {
+        try {
+          await api("/api/v1/auth/change-password", {
+            method: "POST",
+            body: JSON.stringify({ current_password: document.getElementById("pw-cur").value, new_password: nw }),
+          });
+          toast(es ? "Contraseña actualizada correctamente." : "Password updated successfully.", "ok");
+          pwdForm.reset();
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
   const s2fa = document.getElementById("setup-2fa-btn");
   if (s2fa) {
-    s2fa.onclick = async () => {
-      state.totpSetup = await api("/api/v1/auth/2fa/setup", { method: "POST" });
-      state.totpRecoveryCodes = null;
-      render();
+    s2fa.onclick = async (e) => {
+      await withBusy(e.currentTarget, es ? "Generando QR…" : "Generating QR…", async () => {
+        state.totpSetup = await api("/api/v1/auth/2fa/setup", { method: "POST" });
+        state.totpRecoveryCodes = null;
+        render();
+      });
     };
   }
   const c2fa = document.getElementById("confirm-2fa-form");
   if (c2fa) {
     c2fa.onsubmit = async (e) => {
       e.preventDefault();
-      try {
-        const res = await api("/api/v1/auth/2fa/confirm", {
-          method: "POST",
-          body: JSON.stringify({ code: document.getElementById("t2fa-code").value }),
-        });
-        state.totpSetup = null;
-        state.totpRecoveryCodes = res.recovery_codes;
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Activando…" : "Enabling…", async () => {
+        try {
+          const res = await api("/api/v1/auth/2fa/confirm", {
+            method: "POST",
+            body: JSON.stringify({ code: document.getElementById("t2fa-code").value }),
+          });
+          state.totpSetup = null;
+          state.totpRecoveryCodes = res.recovery_codes;
+          await loadWorkspace(); render();
+          toast(es ? "2FA activado correctamente." : "2FA enabled.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
   const d2fa = document.getElementById("dis-2fa-form");
   if (d2fa) {
     d2fa.onsubmit = async (e) => {
       e.preventDefault();
-      try {
-        await api("/api/v1/auth/2fa/disable", {
-          method: "POST",
-          body: JSON.stringify({ code: document.getElementById("dis-2fa-code").value }),
-        });
-        state.totpRecoveryCodes = null;
-        await loadWorkspace(); render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Desactivando…" : "Disabling…", async () => {
+        try {
+          await api("/api/v1/auth/2fa/disable", {
+            method: "POST",
+            body: JSON.stringify({ code: document.getElementById("dis-2fa-code").value }),
+          });
+          state.totpRecoveryCodes = null;
+          await loadWorkspace(); render();
+          toast(es ? "2FA desactivado." : "2FA disabled.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
   const lall = document.getElementById("logout-all-btn");
@@ -1484,6 +2026,7 @@ function renderApp() {
     lall.onclick = async () => {
       await api("/api/v1/auth/logout-all", { method: "POST" });
       state.user = null; render();
+      toast(es ? "Todas las sesiones cerradas." : "All sessions revoked.", "ok");
     };
   }
   const openDel = document.getElementById("open-del-account");
@@ -1495,12 +2038,15 @@ function renderApp() {
     delForm.onsubmit = async (e) => {
       e.preventDefault();
       if (document.getElementById("del-confirm-txt").value.trim().toUpperCase() !== "ELIMINAR") {
-        return alert(es ? "Escribe exactamente ELIMINAR." : "Type ELIMINAR to confirm.");
+        return toast(es ? "Escribe exactamente ELIMINAR." : "Type ELIMINAR to confirm.", "warn");
       }
-      try {
-        await api("/api/v1/auth/me", { method: "DELETE" });
-        state.deleteModalOpen = false; state.user = null; render();
-      } catch (err) { alert(err.message); }
+      await withBusy(e.submitter, es ? "Eliminando…" : "Deleting…", async () => {
+        try {
+          await api("/api/v1/auth/me", { method: "DELETE" });
+          state.deleteModalOpen = false; state.user = null; render();
+          toast(es ? "Cuenta eliminada permanentemente." : "Account permanently deleted.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
 
@@ -1521,13 +2067,13 @@ function renderApp() {
   const admTo = document.getElementById("adm-to");
   if (admTo) admTo.onchange = () => { state.adminAuditTo = admTo.value; render(); };
   document.querySelectorAll("[data-del-user]").forEach((b) => {
-    b.onclick = async () => {
-      if (!confirm(es ? "¿Eliminar esta cuenta y todos sus datos? (Art. 17 RGPD)" : "Delete this account and all its data? (GDPR Art. 17)")) return;
+    b.onclick = () => askConfirm(es ? "Suprimir cuenta (Art. 17 RGPD)" : "Delete user account", es ? "¿Eliminar permanentemente esta cuenta y todos sus datos?" : "Permanently delete this account and all its data?", async () => {
       try {
         await api(`/api/v1/admin/users/${b.getAttribute("data-del-user")}`, { method: "DELETE" });
         state.adminData = await api("/api/v1/admin/overview"); render();
-      } catch (err) { alert(err.message); }
-    };
+        toast(es ? "Cuenta eliminada." : "Account deleted.", "ok");
+      } catch (err) { toast(err.message, "err"); }
+    });
   });
 }
 
@@ -1538,23 +2084,42 @@ function render() {
 
 (async () => {
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  state.providers = await api("/api/v1/auth/providers").catch(() => state.providers);
+
   const qp = new URLSearchParams(location.search);
   const verifyToken = qp.get("verify_token");
   const resetToken = qp.get("reset_token");
-  if (verifyToken || resetToken) history.replaceState(null, "", location.pathname);
+  const magicToken = qp.get("magic_token");
+  const mfaToken = qp.get("mfa_token");
+  const authError = qp.get("auth_error");
+  if (verifyToken || resetToken || magicToken || mfaToken || authError) {
+    history.replaceState(null, "", location.pathname);
+  }
+  const es = state.lang === "es";
+  if (authError) {
+    state.msg = es ? "No se pudo completar el acceso con Google. Inténtalo de nuevo." : "Google sign-in could not be completed. Please try again.";
+    state.msgType = "err";
+  }
   if (verifyToken) {
-    const es = state.lang === "es";
     try {
       await api("/api/v1/auth/verify-email", { method: "POST", body: JSON.stringify({ token: verifyToken }) });
       state.msg = es ? "✅ Correo verificado. Ya puedes iniciar sesión." : "✅ Email verified. You can now sign in.";
       state.msgType = "ok";
     } catch (err) { state.msg = err.message; state.msgType = "err"; }
   }
+  if (magicToken) {
+    try {
+      const res = await api("/api/v1/auth/magic-link/verify", { method: "POST", body: JSON.stringify({ token: magicToken }) });
+      if (res.mfa_required) { state.mfaToken = res.mfa_token; }
+    } catch (err) { state.msg = err.message; state.msgType = "err"; }
+  }
+  if (mfaToken) state.mfaToken = mfaToken;
   if (resetToken) { state.resetToken = resetToken; state.authTab = "reset"; }
+
   if (qp.get("demo") === "1") {
     state.isDemo = true;
     await loadWorkspace().catch(() => {});
-  } else {
+  } else if (!state.mfaToken) {
     await loadWorkspace().catch(() => { state.user = null; });
   }
   render();

@@ -26,14 +26,14 @@ Plataforma **SaaS multi-tenant** para el análisis seguro de **nóminas español
 
 | Módulo | Funcionalidad |
 | :--- | :--- |
-| **📊 Dashboard** | KPIs YTD y medias mensuales, desglose mensual, donut YTD, comparativa interanual, Semáforo IRPF, Ajuste Modelo 145, simulador «Qué pasa si…» y tabla mes a mes. |
-| **📄 Nóminas** | Subida masiva drag & drop con `pdfplumber` (Sage, A3Nom, Meta4, Workday…), visor rápido modal, edición, borrado, alta manual e interruptor de Paga Extra sin distorsión anual. |
-| **🧮 Motor fiscal** | Escala estatal + autonómica, Ley Beckham, mínimos familiares, retribución flexible (Art. 42), alerta de segundo pagador por CIF y comparador de ofertas. |
-| **⏱️ Guardias y horas extra** | Tarifa horaria y diaria por día/festivo español, importación `.ics` con validación, horas extra/intervenciones, conciliación frente a nómina y borrador de reclamación RRHH. |
-| **🏦 Plan de pensiones** | Aportaciones por ejercicio (alta, edición y borrado), límites legales y ahorro fiscal estimado. |
+| **📊 Dashboard** | KPIs YTD y medias mensuales, desglose mensual, donut YTD, comparativa interanual, Semáforo IRPF, Ajuste Modelo 145, simulador «Qué pasa si…» (con copia de resumen), visita guiada interactiva de 5 pasos y tabla mes a mes. |
+| **📄 Nóminas** | Subida masiva drag & drop con `pdfplumber` (Sage, A3Nom, Meta4, Workday…), importación opcional desde Google Drive (`drive.file`), visor rápido modal, edición, borrado, alta manual con cálculo automático, muestra 1-clic e interruptor de Paga Extra. |
+| **🧮 Motor fiscal** | Escala estatal + las 19 autonomías/ciudades autónomas, Ley Beckham, mínimos familiares, retribución flexible (Art. 42), alerta de segundo pagador por CIF y comparador de ofertas con copia de resumen. |
+| **⏱️ Guardias y horas extra** | Tarifa horaria y diaria por día/festivo español, desglose día a día, botón rápido de semana completa (7 días), importación `.ics` con validación, horas extra/intervenciones, conciliación frente a nómina y copia 1-clic de reclamación RRHH. |
+| **🏦 Plan de pensiones** | Aportaciones por ejercicio (alta, edición, borrado e importación masiva CSV bancaria drag & drop), límites legales y ahorro fiscal estimado. |
 | **📑 Informes** | PDF con casillas del Modelo 100 y Excel `.xlsx` multi-hoja «listo para la Renta». |
-| **🔐 Seguridad** | Cifrado MultiFernet en reposo, índice ciego HMAC para el NIF, sesiones revocables, cookies `HttpOnly`, 2FA TOTP, rate limiting persistente, magic-bytes PDF/`.ics` y RLS forzado. |
-| **🛡️ RGPD** | Exportación portable JSON (Art. 20), derecho al olvido (Art. 17) y panel admin con buscador y filtros de auditoría sin PII. |
+| **🔐 Seguridad y Acceso** | Acceso con Google OAuth 2.0, Magic Link sin contraseña, Passkeys (WebAuthn) o email/contraseña; cifrado MultiFernet en reposo, índice ciego HMAC para el NIF, sesiones revocables, cookies `HttpOnly`, 2FA TOTP, rate limiting persistente, magic-bytes PDF/`.ics` y RLS forzado. |
+| **🛡️ RGPD y Soporte** | Exportación portable JSON (Art. 20), derecho al olvido (Art. 17), panel admin sin PII, modo privacidad persistente (`P`) y canal oficial `soporte@fiscaltracker.es`. |
 | **💳 Monetización** | Webhook de LemonSqueezy y `FeatureGate` preparados; desactivados con `BILLING_ENABLED=false`. |
 
 ---
@@ -89,8 +89,8 @@ flowchart TB
 ├── .github/workflows/   # ci.yml (Ruff + Mypy strict + Pytest) · keepalive.yml
 ├── docker/              # Dockerfile (multi-stage, no-root) y docker-compose.yml
 ├── landing/             # Landing SEO estática bilingüe + páginas de privacidad
-├── migrations/          # 001–006: esquema, RGPD, RLS, Beckham, comercial y tarifa horaria
-├── pwa/                 # Frontend PWA (index.html, css/, js/, sw.js, manifest)
+├── migrations/          # 001–008: esquema, RGPD, RLS, Beckham, comercial, tarifa horaria, OAuth
+├── pwa/                 # Frontend PWA (index.html, css/, js/, sw.js, manifest, iconos SVG/PNG)
 ├── src/
 │   ├── api/             # FastAPI: main.py (rutas) y deps.py (auth/repos)
 │   ├── config.py        # Ajustes (.env)

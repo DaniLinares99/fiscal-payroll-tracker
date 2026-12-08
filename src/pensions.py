@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -24,6 +26,89 @@ _TWO_PLACES = Decimal("0.01")
 
 def _q(val: Decimal) -> Decimal:
     return val.quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+
+
+def _parse_csv_date(raw: str) -> date | None:
+    s = raw.strip()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(s[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_csv_amount(raw: str) -> Decimal | None:
+    s = raw.strip().replace("€", "").replace("EUR", "").replace(" ", "")
+    if not s:
+        return None
+    if "," in s and "." in s:
+        s = (
+            s.replace(".", "").replace(",", ".")
+            if s.rfind(",") > s.rfind(".")
+            else s.replace(",", "")
+        )
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        val = Decimal(s)
+        return _q(val) if val > Decimal("0") else None
+    except InvalidOperation:
+        return None
+
+
+def parse_pensions_csv(raw_bytes: bytes, *, default_year: int) -> list[PensionCreateSchema]:
+    """Parse Indexa, MyInvestor, or generic CSV (fecha,importe,entidad) into contributions."""
+    text = raw_bytes.decode("utf-8-sig", errors="ignore").strip()
+    if not text:
+        return []
+    first_line = text.splitlines()[0]
+    delimiter = ";" if first_line.count(";") > first_line.count(",") else ","
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    rows = [r for r in reader if any(c.strip() for c in r)]
+    if not rows:
+        return []
+
+    header = [c.strip().lower() for c in rows[0]]
+    has_header = any(
+        k in h for h in header for k in ("fecha", "date", "importe", "amount", "entidad", "plan")
+    )
+    data_rows = rows[1:] if has_header else rows
+
+    date_idx, amt_idx, prov_idx, type_idx = 0, 1, 2, -1
+    if has_header:
+        for i, col in enumerate(header):
+            if any(k in col for k in ("fecha", "date")):
+                date_idx = i
+            elif any(k in col for k in ("importe", "amount", "aportacion", "aportación", "euros")):
+                amt_idx = i
+            elif any(k in col for k in ("entidad", "provider", "gestora", "concepto", "plan")):
+                prov_idx = i
+            elif "tipo" in col or "type" in col:
+                type_idx = i
+
+    results: list[PensionCreateSchema] = []
+    for row in data_rows:
+        if len(row) <= max(date_idx, amt_idx):
+            continue
+        dt = _parse_csv_date(row[date_idx])
+        amt = _parse_csv_amount(row[amt_idx])
+        if dt is None or amt is None:
+            continue
+        prov = row[prov_idx].strip()[:150] if 0 <= prov_idx < len(row) else ""
+        raw_type = row[type_idx].strip().lower() if 0 <= type_idx < len(row) else ""
+        plan_type = "employer_promoted" if "emp" in raw_type else "individual"
+        results.append(
+            PensionCreateSchema(
+                fiscal_year=dt.year or default_year,
+                contribution_date=dt,
+                plan_type=plan_type,
+                amount=amt,
+                provider_name=prov,
+                notes="Importado desde CSV",
+            )
+        )
+    return results
 
 
 class PensionCreateSchema(BaseModel):

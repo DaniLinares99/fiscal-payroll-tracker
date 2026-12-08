@@ -1,5 +1,12 @@
-const CACHE_NAME = "fiscaltracker-pwa-v2";
-const SHELL_ASSETS = ["/css/app.css", "/js/app.js", "/icon.svg", "/manifest.webmanifest"];
+const CACHE_NAME = "fiscaltracker-pwa-v3";
+const SHELL_ASSETS = [
+  "/css/app.css",
+  "/js/app.js",
+  "/icon.svg",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/manifest.webmanifest",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)));

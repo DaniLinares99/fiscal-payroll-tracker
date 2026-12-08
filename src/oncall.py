@@ -182,6 +182,7 @@ class MonthlyOnCallAudit:
     discrepancy_eur: Decimal
     status: str  # "MATCHED" | "UNDERPAID" | "OVERPAID" | "NO_PAYROLL"
     hr_claim_draft: str
+    daily_breakdown: list[dict[str, str]]
 
 
 def _to_madrid(dt: datetime) -> datetime:
@@ -298,6 +299,8 @@ def compute_monthly_oncall_audit(
 
     standby_dates: set[date] = set()
     standby_hours_by_day: dict[date, Decimal] = {}
+    overtime_hours_by_day: dict[date, Decimal] = {}
+    overtime_eur_by_day: dict[date, Decimal] = {}
     standby_hours_total = Decimal("0.00")
     computed_shift_days = 0
     overtime_hours_total = Decimal("0.00")
@@ -317,8 +320,15 @@ def compute_monthly_oncall_audit(
                 shift_standby_hrs += hrs
             else:
                 mult = _overtime_multiplier_for_day(local_day, config, holidays)
+                eur_slice = hrs * hourly_rate * mult
                 overtime_hours_total += hrs
-                overtime_eur_total += hrs * hourly_rate * mult
+                overtime_eur_total += eur_slice
+                overtime_hours_by_day[local_day] = (
+                    overtime_hours_by_day.get(local_day, Decimal("0.00")) + hrs
+                )
+                overtime_eur_by_day[local_day] = (
+                    overtime_eur_by_day.get(local_day, Decimal("0.00")) + eur_slice
+                )
         if shift_standby_hrs > Decimal("0"):
             computed_shift_days += math.ceil(float(shift_standby_hrs / Decimal("24")))
 
@@ -331,18 +341,55 @@ def compute_monthly_oncall_audit(
             if local_day.year != year or local_day.month != month:
                 continue
             mult = _overtime_multiplier_for_day(local_day, config, holidays)
+            eur_slice = hrs * hourly_rate * mult
             overtime_hours_total += hrs
-            overtime_eur_total += hrs * hourly_rate * mult
+            overtime_eur_total += eur_slice
+            overtime_hours_by_day[local_day] = (
+                overtime_hours_by_day.get(local_day, Decimal("0.00")) + hrs
+            )
+            overtime_eur_by_day[local_day] = (
+                overtime_eur_by_day.get(local_day, Decimal("0.00")) + eur_slice
+            )
 
+    standby_eur_by_day: dict[date, Decimal] = {}
     standby_eur_total = Decimal("0.00")
     if config.standby_billing_mode == "hourly":
         for day, hrs in standby_hours_by_day.items():
-            standby_eur_total += hrs * _standby_rate_for_day(day, config, holidays)
+            val = hrs * _standby_rate_for_day(day, config, holidays)
+            standby_eur_by_day[day] = val
+            standby_eur_total += val
     elif config.standby_hourly_rate > Decimal("0.00"):
-        standby_eur_total = standby_hours_total * config.standby_hourly_rate
+        for day, hrs in standby_hours_by_day.items():
+            val = hrs * config.standby_hourly_rate
+            standby_eur_by_day[day] = val
+            standby_eur_total += val
     else:
         for day in standby_dates:
-            standby_eur_total += _standby_rate_for_day(day, config, holidays)
+            val = _standby_rate_for_day(day, config, holidays)
+            standby_eur_by_day[day] = val
+            standby_eur_total += val
+
+    all_days = sorted(standby_dates | set(overtime_hours_by_day.keys()))
+    daily_breakdown: list[dict[str, str]] = []
+    for day in all_days:
+        if is_special_holiday(day):
+            day_type = "Festivo Especial"
+        elif day in holidays or day.weekday() == 6:
+            day_type = "Dom / Festivo"
+        elif day.weekday() == 5:
+            day_type = "Sábado"
+        else:
+            day_type = "L-V"
+        daily_breakdown.append(
+            {
+                "date": day.isoformat(),
+                "day_type": day_type,
+                "standby_hours": str(_q(standby_hours_by_day.get(day, Decimal("0.00")))),
+                "standby_eur": str(_q(standby_eur_by_day.get(day, Decimal("0.00")))),
+                "overtime_hours": str(_q(overtime_hours_by_day.get(day, Decimal("0.00")))),
+                "overtime_eur": str(_q(overtime_eur_by_day.get(day, Decimal("0.00")))),
+            }
+        )
 
     standby_eur = _q(standby_eur_total)
     overtime_eur = _q(overtime_eur_total)
@@ -375,6 +422,7 @@ def compute_monthly_oncall_audit(
             discrepancy_eur=-theoretical_total,
             status="NO_PAYROLL",
             hr_claim_draft="",
+            daily_breakdown=daily_breakdown,
         )
 
     paid_eur = Decimal("0.00")
@@ -424,6 +472,7 @@ def compute_monthly_oncall_audit(
         discrepancy_eur=discrepancy,
         status=status,
         hr_claim_draft=draft,
+        daily_breakdown=daily_breakdown,
     )
 
 

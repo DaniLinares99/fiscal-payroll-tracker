@@ -86,6 +86,11 @@ class Settings(BaseSettings):
     webauthn_origin: str = Field(default="https://app.fiscaltracker.es")
     cookie_secure: bool = Field(default=True)
 
+    # Google OAuth 2.0 & Drive Picker (optional; buttons auto-hide when unset)
+    google_client_id: str = Field(default="")
+    google_client_secret: str = Field(default="")
+    google_api_key: str = Field(default="")
+
     # Monetization & Feature Flags (inactive by default when billing_enabled=False)
     billing_enabled: bool = Field(default=False)
     lemonsqueezy_webhook_secret: str = Field(default="")

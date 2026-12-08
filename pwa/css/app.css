@@ -331,3 +331,48 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
 .year-select:hover { background-color: rgba(16, 185, 129, 0.16); }
 .year-select:focus-visible { outline: 2px solid var(--emerald-bright); outline-offset: 2px; }
 .year-select option { background: var(--surface); color: var(--text); }
+
+/* Disabled / loading buttons */
+.btn:disabled { opacity: 0.58; cursor: wait; transform: none; }
+
+/* Google OAuth button matching dark FinTech theme */
+.btn-google {
+  background: rgba(15, 23, 42, 0.92);
+  color: var(--text);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+.btn-google:hover { border-color: var(--emerald-bright); background: rgba(30, 41, 59, 0.95); }
+
+/* Checkbox consent row */
+.check-row {
+  display: flex; align-items: flex-start; gap: 0.5rem;
+  font-size: 0.78rem; color: var(--muted); margin: 0.55rem 0 0.75rem;
+}
+.check-row input[type="checkbox"] {
+  width: 16px; height: 16px; margin-top: 2px; accent-color: var(--emerald); flex-shrink: 0;
+}
+.check-row a { color: var(--emerald-bright); text-decoration: none; }
+.check-row a:hover { text-decoration: underline; }
+
+/* Dark FinTech Toast Stack */
+.toast-stack {
+  position: fixed; right: 1rem; bottom: 1.2rem; z-index: 120;
+  display: flex; flex-direction: column; gap: 0.55rem; max-width: 360px; pointer-events: none;
+}
+.toast {
+  pointer-events: auto; padding: 0.75rem 1rem; border-radius: 12px;
+  font-size: 0.85rem; font-weight: 600; backdrop-filter: blur(12px);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55); border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.96); color: var(--text);
+  animation: toastIn 0.18s ease-out;
+}
+.toast-ok { border-color: rgba(16, 185, 129, 0.5); color: #A7F3D0; }
+.toast-err { border-color: rgba(239, 68, 68, 0.55); color: #FECACA; }
+.toast-warn { border-color: rgba(245, 158, 11, 0.55); color: #FDE68A; }
+@keyframes toastIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 768px) { .toast-stack { left: 0.85rem; right: 0.85rem; bottom: 4.9rem; max-width: none; } }
+
+/* Onboarding Tour Progress */
+.tour-dots { display: flex; gap: 0.4rem; margin: 0.75rem 0; }
+.tour-dot { height: 5px; flex: 1; border-radius: 999px; background: rgba(148, 163, 184, 0.22); }
+.tour-dot.active { background: var(--emerald); }

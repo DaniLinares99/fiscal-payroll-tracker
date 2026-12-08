@@ -279,6 +279,70 @@ class UserRepository:
             verification_token=None,
         )
 
+    def get_by_email(self, email: str) -> UserProfileRead | None:
+        """Fetch a user profile by normalized email address."""
+        normalized_email = email.lower().strip()
+        with self._db.session() as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.email == normalized_email))
+            if user is None:
+                return None
+            return UserProfileRead.model_validate(user)
+
+    def get_or_create_google_user(
+        self,
+        *,
+        email: str,
+        full_name: str,
+        google_sub: str,
+    ) -> tuple[UserProfileRead, bool]:
+        """Find or provision a verified user authenticated via Google OAuth2/OIDC."""
+        normalized_email = email.lower().strip()
+        is_admin = normalized_email in self._settings.admin_email_set
+        with self._db.session() as session:
+            user = session.scalar(select(UserProfile).where(UserProfile.google_sub == google_sub))
+            if user is None:
+                user = session.scalar(
+                    select(UserProfile).where(UserProfile.email == normalized_email)
+                )
+            if user is not None:
+                if not user.google_sub:
+                    user.google_sub = google_sub
+                if not user.is_email_verified:
+                    user.is_email_verified = True
+                    user.email_verified_at = datetime.now(UTC)
+                if is_admin and user.role != "admin":
+                    user.role = "admin"
+                session.flush()
+                return UserProfileRead.model_validate(user), False
+
+            tmp_nif = f"TMP{uuid4().hex[:13].upper()}"
+            now = datetime.now(UTC)
+            user = UserProfile(
+                email=normalized_email,
+                password_hash=hash_password(uuid4().hex + uuid4().hex),
+                full_name=(full_name.strip() or normalized_email.split("@")[0])[:150],
+                nif=tmp_nif,
+                role="admin" if is_admin else "user",
+                oauth_provider="google",
+                google_sub=google_sub,
+                is_email_verified=True,
+                email_verified_at=now,
+                annual_payments=self._settings.default_annual_payments,
+                autonomous_region="Estatal (Referencia)",
+            )
+            session.add(user)
+            session.flush()
+            session.add(
+                AuditLog(
+                    actor_user_id=user.user_id,
+                    action="GOOGLE_USER_REGISTERED",
+                    target_user_id=user.user_id,
+                    details="User created via Google OAuth 2.0",
+                )
+            )
+            session.flush()
+            return UserProfileRead.model_validate(user), True
+
     def verify_email_token(self, token: str) -> UserProfileRead:
         """Validate a signed email confirmation link token and activate the user account."""
         claims = decode_email_verification_token(token, settings=self._settings)

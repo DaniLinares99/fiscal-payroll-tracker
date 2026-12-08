@@ -30,10 +30,11 @@ class FieldEncryptor:
     def __init__(self, settings: Settings | None = None) -> None:
         cfg = settings or get_settings()
         raw_keys = [k.strip() for k in cfg.data_encryption_keys.split(",") if k.strip()]
+        legacy_fernet = Fernet(_derive_fernet_key(f"enc:{cfg.jwt_secret_key}"))
         if raw_keys:
-            fernets = [Fernet(k.encode("utf-8")) for k in raw_keys]
+            fernets = [Fernet(k.encode("utf-8")) for k in raw_keys] + [legacy_fernet]
         else:
-            fernets = [Fernet(_derive_fernet_key(f"enc:{cfg.jwt_secret_key}"))]
+            fernets = [legacy_fernet]
         self._cipher = MultiFernet(fernets)
         self._pepper = (cfg.blind_index_pepper or f"pepper:{cfg.jwt_secret_key}").encode("utf-8")
 

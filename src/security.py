@@ -424,6 +424,76 @@ def validate_ics_upload(raw_bytes: bytes, *, max_bytes: int = 5 * 1024 * 1024) -
         raise SecurityError("Archivo rechazado: no tiene cabecera iCalendar válida (VCALENDAR).")
 
 
+def create_magic_link_token(
+    user_id: UUID,
+    email: str,
+    *,
+    settings: Settings | None = None,
+    expires_delta: timedelta | None = None,
+) -> str:
+    """Mint a short-lived (15 min) single-purpose JWT for passwordless email sign-in."""
+    cfg = settings or get_settings()
+    now = datetime.now(UTC)
+    exp = now + (expires_delta or timedelta(minutes=15))
+    payload = {
+        "sub": str(user_id),
+        "email": email.lower().strip(),
+        "purpose": "magic_link",
+        "iat": int(now.timestamp()),
+        "exp": int(exp.timestamp()),
+    }
+    return str(jwt.encode(payload, cfg.jwt_secret_key, algorithm=cfg.jwt_algorithm))
+
+
+def decode_magic_link_token(token: str, *, settings: Settings | None = None) -> tuple[UUID, str]:
+    """Validate a passwordless magic-link JWT and return (user_id, email)."""
+    cfg = settings or get_settings()
+    try:
+        decoded = jwt.decode(
+            token,
+            cfg.jwt_secret_key,
+            algorithms=[cfg.jwt_algorithm],
+            options={"require": ["sub", "email", "purpose", "exp"]},
+        )
+        if decoded.get("purpose") != "magic_link":
+            raise AuthenticationError("Token de acceso inválido.")
+        return UUID(str(decoded["sub"])), str(decoded["email"]).lower().strip()
+    except (jwt.PyJWTError, ValueError, KeyError) as exc:
+        raise AuthenticationError(
+            "El enlace mágico ha expirado o no es válido. Solicita uno nuevo."
+        ) from exc
+
+
+def create_oauth_state_token(nonce: str, *, settings: Settings | None = None) -> str:
+    """Create a 10-minute signed OAuth2 anti-CSRF state token."""
+    cfg = settings or get_settings()
+    now = datetime.now(UTC)
+    payload = {
+        "nonce": nonce,
+        "purpose": "oauth_state",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=10)).timestamp()),
+    }
+    return str(jwt.encode(payload, cfg.jwt_secret_key, algorithm=cfg.jwt_algorithm))
+
+
+def decode_oauth_state_token(token: str, *, settings: Settings | None = None) -> str:
+    """Validate an OAuth2 anti-CSRF state token and return its nonce."""
+    cfg = settings or get_settings()
+    try:
+        decoded = jwt.decode(
+            token,
+            cfg.jwt_secret_key,
+            algorithms=[cfg.jwt_algorithm],
+            options={"require": ["nonce", "purpose", "exp"]},
+        )
+        if decoded.get("purpose") != "oauth_state":
+            raise AuthenticationError("Estado OAuth inválido.")
+        return str(decoded["nonce"])
+    except (jwt.PyJWTError, ValueError, KeyError) as exc:
+        raise AuthenticationError("Sesión OAuth expirada. Inténtalo de nuevo.") from exc
+
+
 def create_email_verification_token(
     user_id: UUID,
     email: str,

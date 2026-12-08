@@ -45,6 +45,69 @@ class EmailService:
         query = urlencode({"reset_token": token})
         return f"{base}/?{query}"
 
+    def build_magic_link_url(self, token: str) -> str:
+        """Build the clickable passwordless magic-link sign-in URL."""
+        base = self._settings.app_base_url.rstrip("/")
+        query = urlencode({"magic_token": token})
+        return f"{base}/?{query}"
+
+    def send_magic_link_email(
+        self,
+        *,
+        recipient_email: str,
+        recipient_name: str,
+        magic_token: str,
+    ) -> EmailDispatchResult:
+        """Dispatch a 15-minute passwordless login link via Resend or SMTP."""
+        magic_url = self.build_magic_link_url(magic_token)
+        subject = f"Tu enlace de acceso — {self._settings.app_name}"
+        safe_name = html.escape(recipient_name)
+        safe_url = html.escape(magic_url, quote=True)
+        plain_body = (
+            f"Hola {recipient_name},\n\n"
+            f"Pulsa este enlace para entrar en {self._settings.app_name} sin contraseña "
+            f"(válido durante 15 minutos):\n{magic_url}\n\n"
+            "Si no lo has solicitado, ignora este correo.\n"
+        )
+        html_body = (
+            f'<div style="font-family:Inter,Arial,sans-serif;max-width:540px;'
+            f'margin:0 auto;color:#111827;">'
+            f'<h2 style="color:#059669;">Acceso rápido a {html.escape(self._settings.app_name)}'
+            f"</h2>"
+            f"<p>Hola <strong>{safe_name}</strong>,</p>"
+            f"<p>Pulsa el botón para iniciar sesión de forma segura (válido 15 minutos):</p>"
+            f'<p style="margin:24px 0;"><a href="{safe_url}" '
+            f'style="background:#10B981;color:#022C22;padding:12px 22px;border-radius:10px;'
+            f'text-decoration:none;font-weight:700;display:inline-block;">'
+            f"✨ Entrar en FiscalTracker</a></p>"
+            f'<p style="font-size:0.85rem;color:#6b7280;word-break:break-all;">{safe_url}</p>'
+            f"</div>"
+        )
+        if self._settings.resend_api_key.strip():
+            self._send_via_resend(recipient_email, subject, plain_body, html_body)
+            return EmailDispatchResult(
+                sent=True,
+                provider="resend",
+                verification_url=magic_url,
+                detail="Enlace mágico enviado vía Resend.",
+            )
+        if self._settings.smtp_host.strip() and self._settings.smtp_user.strip():
+            self._send_via_smtp(recipient_email, subject, plain_body, html_body)
+            return EmailDispatchResult(
+                sent=True,
+                provider="smtp",
+                verification_url=magic_url,
+                detail="Enlace mágico enviado vía SMTP.",
+            )
+        if self._settings.app_env in {"development", "test"}:
+            return EmailDispatchResult(
+                sent=False,
+                provider="dev-preview",
+                verification_url=magic_url,
+                detail="Modo desarrollo: enlace mágico generado localmente.",
+            )
+        raise EmailDeliveryError("No hay proveedor de correo configurado en producción.")
+
     def send_password_reset_email(
         self,
         *,

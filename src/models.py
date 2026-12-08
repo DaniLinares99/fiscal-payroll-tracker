@@ -59,6 +59,10 @@ class UserProfile(Base):
         String(64), nullable=True, unique=True, index=True, default=None
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="user")
+    oauth_provider: Mapped[str] = mapped_column(String(32), nullable=False, default="local")
+    google_sub: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, unique=True, default=None
+    )
     is_email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     email_verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
@@ -398,6 +402,7 @@ class UserProfileRead(BaseModel):
     full_name: str
     nif: str
     role: Literal["user", "admin"] = "user"
+    oauth_provider: str = "local"
     is_email_verified: bool = False
     email_verified_at: datetime | None = None
     annual_payments: int

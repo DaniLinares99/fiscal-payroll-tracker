@@ -10,7 +10,7 @@ services:
     dockerContext: .
     region: frankfurt
     plan: free
-    healthCheckPath: /_stcore/health
+    healthCheckPath: /health
     autoDeploy: true
     envVars:
       - key: APP_ENV
@@ -27,8 +27,16 @@ services:
         value: "true"
       - key: ENABLE_DEMO_TOOLS
         value: "true"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: BILLING_ENABLED
+        value: "false"
       - key: JWT_SECRET_KEY
         generateValue: true
+      - key: DATA_ENCRYPTION_KEYS
+        sync: false # Dedicated Fernet key(s), comma-separated (newest first)
+      - key: BLIND_INDEX_PEPPER
+        sync: false # 64-char secret pepper for HMAC-SHA256 NIF blind indexing
       - key: DATABASE_URL
         sync: false # Paste your Supabase Session Pooler URI (postgresql+psycopg://...)
       - key: ADMIN_EMAILS
@@ -37,3 +45,9 @@ services:
         sync: false # Free Resend API key (or configure SMTP_* in Render dashboard)
       - key: EMAIL_FROM
         value: "FiscalTracker <no-reply@fiscaltracker.es>"
+      - key: GOOGLE_CLIENT_ID
+        sync: false # Google Cloud OAuth 2.0 Web Client ID
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false # Google Cloud OAuth 2.0 Web Client Secret
+      - key: GOOGLE_API_KEY
+        sync: false # Optional Google Cloud API Key for Google Drive Picker (drive.file)
