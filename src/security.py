@@ -9,9 +9,10 @@ import secrets
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from threading import Lock
 from typing import Any, Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import jwt
@@ -399,6 +400,15 @@ def decode_mfa_challenge_token(
         ) from exc
 
 
+def sanitize_upload_filename(raw_name: str | None, *, default: str = "upload.pdf") -> str:
+    """Strip directory traversal, control chars, and unsafe characters from upload filenames."""
+    base = Path((raw_name or "").replace("\\", "/")).name.strip()
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._")
+    if not cleaned:
+        return default
+    return cleaned[:120]
+
+
 def validate_pdf_upload(raw_bytes: bytes, *, max_bytes: int = 10 * 1024 * 1024) -> None:
     """Verify PDF magic header and size bounds before passing bytes to pdfplumber."""
     if not raw_bytes:
@@ -431,7 +441,7 @@ def create_magic_link_token(
     settings: Settings | None = None,
     expires_delta: timedelta | None = None,
 ) -> str:
-    """Mint a short-lived (15 min) single-purpose JWT for passwordless email sign-in."""
+    """Mint a short-lived (15 min) single-use JWT for passwordless email sign-in."""
     cfg = settings or get_settings()
     now = datetime.now(UTC)
     exp = now + (expires_delta or timedelta(minutes=15))
@@ -439,25 +449,29 @@ def create_magic_link_token(
         "sub": str(user_id),
         "email": email.lower().strip(),
         "purpose": "magic_link",
+        "jti": str(uuid4()),
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }
     return str(jwt.encode(payload, cfg.jwt_secret_key, algorithm=cfg.jwt_algorithm))
 
 
-def decode_magic_link_token(token: str, *, settings: Settings | None = None) -> tuple[UUID, str]:
-    """Validate a passwordless magic-link JWT and return (user_id, email)."""
+def decode_magic_link_token(
+    token: str, *, settings: Settings | None = None
+) -> tuple[UUID, str, str]:
+    """Validate a passwordless magic-link JWT and return (user_id, email, jti)."""
     cfg = settings or get_settings()
     try:
         decoded = jwt.decode(
             token,
             cfg.jwt_secret_key,
             algorithms=[cfg.jwt_algorithm],
-            options={"require": ["sub", "email", "purpose", "exp"]},
+            options={"require": ["sub", "email", "purpose", "jti", "exp"]},
         )
         if decoded.get("purpose") != "magic_link":
             raise AuthenticationError("Token de acceso inválido.")
-        return UUID(str(decoded["sub"])), str(decoded["email"]).lower().strip()
+        jti = str(UUID(str(decoded["jti"])))
+        return UUID(str(decoded["sub"])), str(decoded["email"]).lower().strip(), jti
     except (jwt.PyJWTError, ValueError, KeyError) as exc:
         raise AuthenticationError(
             "El enlace mágico ha expirado o no es válido. Solicita uno nuevo."

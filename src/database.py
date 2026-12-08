@@ -484,6 +484,34 @@ class UserRepository:
         """Clear failures for scope_key after successful verification."""
         self._rate_limiter.record_success(scope_key)
 
+    def check_custom_rate_limit(
+        self, scope_key: str, *, max_attempts: int = 20, window_seconds: int = 900
+    ) -> None:
+        """Enforce a custom sliding-window rate limit backed by persistent storage."""
+        DatabaseLoginRateLimiter(
+            self._db, max_attempts=max_attempts, window_seconds=window_seconds
+        ).check_allowed(scope_key)
+
+    def record_custom_rate_limit(
+        self, scope_key: str, *, max_attempts: int = 20, window_seconds: int = 900
+    ) -> None:
+        """Record an event against a custom persistent rate-limit bucket."""
+        DatabaseLoginRateLimiter(
+            self._db, max_attempts=max_attempts, window_seconds=window_seconds
+        ).record_failure(scope_key)
+
+    def consume_single_use_token(self, token_key: str) -> bool:
+        """Mark a one-time token as spent; return False if it was already consumed."""
+        token_hash = hashlib.sha256(f"used:{token_key}".encode()).hexdigest()
+        with self._db.session() as session:
+            existing = session.scalar(
+                select(LoginAttempt.id).where(LoginAttempt.email_hash == token_hash)
+            )
+            if existing is not None:
+                return False
+            session.add(LoginAttempt(email_hash=token_hash, attempted_at=datetime.now(UTC)))
+            return True
+
     def change_password(self, user_id: UUID, current_password: str, new_password: str) -> None:
         """Verify current password, rotate to scrypt hash of new_password, and revoke sessions."""
         new_hash = hash_password(new_password)

@@ -2258,12 +2258,13 @@ function render() {
   state.providers = await api("/api/v1/auth/providers").catch(() => state.providers);
 
   const qp = new URLSearchParams(location.search);
+  const hashQp = new URLSearchParams(location.hash.startsWith("#") ? location.hash.slice(1) : "");
   const verifyToken = qp.get("verify_token");
   const resetToken = qp.get("reset_token");
   const magicToken = qp.get("magic_token");
-  const mfaToken = qp.get("mfa_token");
+  const mfaToken = hashQp.get("mfa_token") || qp.get("mfa_token");
   const authError = qp.get("auth_error");
-  if (verifyToken || resetToken || magicToken || mfaToken || authError) {
+  if (verifyToken || resetToken || magicToken || mfaToken || authError || location.hash.includes("mfa_token=")) {
     history.replaceState(null, "", location.pathname);
   }
   const es = state.lang === "es";

@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -111,6 +111,7 @@ from src.security import (
     decode_mfa_challenge_token,
     decode_oauth_state_token,
     mask_nif,
+    sanitize_upload_filename,
     validate_ics_upload,
     validate_pdf_upload,
     verify_document_nif_ownership,
@@ -233,6 +234,29 @@ def create_app() -> FastAPI:
     async def add_security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
+        # Strict CSRF Origin/Referer validation on cookie-authenticated API mutations
+        if (
+            request.method in {"POST", "PUT", "PATCH", "DELETE"}
+            and request.url.path.startswith("/api/v1/")
+            and not request.url.path.startswith("/api/v1/webhooks/")
+            and SESSION_COOKIE_NAME in request.cookies
+        ):
+            raw_origin = request.headers.get("origin")
+            raw_ref = request.headers.get("referer")
+            src = raw_origin if raw_origin is not None else raw_ref
+            if src is not None:
+                allowed = {o.lower() for o in cors_origins}
+                host_hdr = request.headers.get("host", "")
+                if not is_prod and host_hdr:
+                    allowed.add(f"{request.url.scheme}://{host_hdr}".lower())
+                parts = urlsplit(src)
+                src_origin = f"{parts.scheme}://{parts.netloc}".lower() if parts.netloc else ""
+                if src == "null" or src_origin not in allowed:
+                    return JSONResponse(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        content={"detail": "Solicitud bloqueada por protección CSRF."},
+                    )
+
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -253,6 +277,9 @@ def create_app() -> FastAPI:
             "https://accounts.google.com https://content.googleapis.com; "
             "frame-ancestors 'none';"
         )
+        if request.url.path.startswith("/api/v1/") and "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
         return response
 
     @app.get("/health")
@@ -364,7 +391,7 @@ def create_app() -> FastAPI:
         )
         if profile.totp_enabled:
             mfa_token = create_mfa_challenge_token(profile.user_id, str(profile.email), settings=c)
-            resp = RedirectResponse(url=f"/?mfa_token={mfa_token}", status_code=302)
+            resp = RedirectResponse(url=f"/#mfa_token={mfa_token}", status_code=302)
             resp.delete_cookie("ft_oauth_state", path="/")
             return resp
 
@@ -409,10 +436,23 @@ def create_app() -> FastAPI:
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, Any]:
         c = get_settings()
+        client_ip = request.client.host if request.client else "unknown"
+        ip_scope = f"magic_ver_ip:{client_ip}"
         try:
-            user_id, email = decode_magic_link_token(payload.token, settings=c)
+            user_repo.check_custom_rate_limit(ip_scope, max_attempts=10)
+            user_id, email, jti = decode_magic_link_token(payload.token, settings=c)
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
         except AuthenticationError as exc:
+            user_repo.record_custom_rate_limit(ip_scope, max_attempts=10)
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        if not user_repo.consume_single_use_token(f"magic:{jti}"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Este enlace mágico ya ha sido utilizado. Solicita uno nuevo.",
+            )
         profile = user_repo.get_by_id(user_id)
         if profile is None or str(profile.email).lower() != email:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enlace inválido.")
@@ -477,7 +517,10 @@ def create_app() -> FastAPI:
         response: Response,
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, Any]:
+        client_ip = request.client.host if request.client else "unknown"
+        ip_scope = f"login_ip:{client_ip}"
         try:
+            user_repo.check_custom_rate_limit(ip_scope, max_attempts=20)
             profile, _ = user_repo.authenticate_user(
                 email=str(payload.email), password=payload.password
             )
@@ -486,8 +529,10 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
             ) from exc
         except EmailNotVerifiedError as exc:
+            user_repo.record_custom_rate_limit(ip_scope, max_attempts=20)
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
         except AuthenticationError as exc:
+            user_repo.record_custom_rate_limit(ip_scope, max_attempts=20)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 
         if profile.totp_enabled:
@@ -617,10 +662,18 @@ def create_app() -> FastAPI:
         ctx: AuthContext = Depends(get_auth_context),
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, Any]:
+        scope = f"2fa_mut:{ctx.user.user_id}"
         try:
+            user_repo.check_rate_limit(scope)
             codes = user_repo.confirm_totp_setup(ctx.user.user_id, payload.code)
+            user_repo.reset_rate_limit(scope)
             return {"enabled": True, "recovery_codes": codes}
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
         except (AuthenticationError, SecurityError) as exc:
+            user_repo.record_rate_limit_failure(scope)
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     @app.post("/api/v1/auth/2fa/disable")
@@ -629,10 +682,18 @@ def create_app() -> FastAPI:
         ctx: AuthContext = Depends(get_auth_context),
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, bool]:
+        scope = f"2fa_mut:{ctx.user.user_id}"
         try:
+            user_repo.check_rate_limit(scope)
             user_repo.disable_totp(ctx.user.user_id, payload.code)
+            user_repo.reset_rate_limit(scope)
             return {"enabled": False}
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
         except AuthenticationError as exc:
+            user_repo.record_rate_limit_failure(scope)
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     @app.post("/api/v1/auth/logout")
@@ -1066,13 +1127,29 @@ def create_app() -> FastAPI:
         files: list[UploadFile] = File(...),
         ctx: AuthContext = Depends(get_auth_context),
         payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, Any]:
+        if len(files) > 24:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Máximo 24 archivos PDF por lote.",
+            )
+        up_scope = f"upload_pdf:{ctx.user.user_id}"
+        try:
+            user_repo.check_custom_rate_limit(up_scope, max_attempts=20)
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
+        user_repo.record_custom_rate_limit(up_scope, max_attempts=20)
+
         results: list[dict[str, Any]] = []
+        max_bytes = ctx.settings.max_upload_size_bytes
         for upload in files:
-            raw = await upload.read()
-            fname = upload.filename or "nomina.pdf"
+            raw = await upload.read(max_bytes + 1)
+            fname = sanitize_upload_filename(upload.filename, default="nomina.pdf")
             try:
-                validate_pdf_upload(raw, max_bytes=ctx.settings.max_upload_size_bytes)
+                validate_pdf_upload(raw, max_bytes=max_bytes)
                 parsed = parse_payroll_pdf(raw, filename=fname)
                 verified_nif = verify_document_nif_ownership(
                     authenticated_user_nif=ctx.user.nif,
@@ -1407,10 +1484,20 @@ def create_app() -> FastAPI:
         keyword_filter: str = Form(default=""),
         ctx: AuthContext = Depends(get_auth_context),
         oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+        user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, Any]:
-        raw = await file.read()
+        up_scope = f"upload_file:{ctx.user.user_id}"
         try:
-            validate_ics_upload(raw, max_bytes=5 * 1024 * 1024)
+            user_repo.check_custom_rate_limit(up_scope, max_attempts=20)
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
+        user_repo.record_custom_rate_limit(up_scope, max_attempts=20)
+        max_ics = 5 * 1024 * 1024
+        raw = await file.read(max_ics + 1)
+        try:
+            validate_ics_upload(raw, max_bytes=max_ics)
         except SecurityError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         parsed_shifts = parse_ics_shifts(raw, keyword_filter=keyword_filter)
@@ -1571,9 +1658,19 @@ def create_app() -> FastAPI:
         year: int = Form(default=2026),
         ctx: AuthContext = Depends(get_auth_context),
         pension_repo: PensionRepository = Depends(get_pension_repo),
+        user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, Any]:
-        raw = await file.read()
-        if not raw or len(raw) > 2 * 1024 * 1024:
+        up_scope = f"upload_file:{ctx.user.user_id}"
+        try:
+            user_repo.check_custom_rate_limit(up_scope, max_attempts=20)
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+            ) from exc
+        user_repo.record_custom_rate_limit(up_scope, max_attempts=20)
+        max_csv = 2 * 1024 * 1024
+        raw = await file.read(max_csv + 1)
+        if not raw or len(raw) > max_csv:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Archivo CSV vacío o demasiado grande (máx. 2 MB).",
