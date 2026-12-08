@@ -508,9 +508,9 @@
         <div class="hero-frame">
           <img src="./og-preview.jpg" alt="Panel de análisis fiscal y retenciones IRPF de FiscalTracker" width="1376" height="768" />
           <div class="hero-bar">
-            <span>● Aislamiento Multi-Tenant RLS</span>
-            <span>● 18 Escalas CCAA LIRPF</span>
-            <span>● Bloqueo NIF/NIE Ajeno</span>
+            <span>● Acceso Google / Magic Link / Passkeys</span>
+            <span>● 19 Escalas CCAA LIRPF</span>
+            <span>● Importación PDF &amp; Google Drive</span>
           </div>
         </div>
       </div>
@@ -526,20 +526,20 @@
         <div class="grid-3">
           <article class="card">
             <div class="card-badge">📄</div>
-            <h3>Procesamiento por lotes de PDFs</h3>
-            <p>Arrastra todas tus nóminas del año a la vez. Extrae bruto, Seguridad Social, retención IRPF, ingresos a cuenta y neto en segundos, con alta manual para recibos escaneados.</p>
+            <h3>Nóminas PDF y Google Drive</h3>
+            <p>Arrastra todas tus nóminas del año o impórtalas directamente desde <strong>Google Drive</strong> (permiso mínimo <code>drive.file</code>). Extrae bruto, SS, IRPF y neto en segundos, con alta manual y auto-cálculo.</p>
           </article>
 
           <article class="card">
             <div class="card-badge">🚦</div>
-            <h3>Semáforo IRPF, CCAA y Ley Beckham</h3>
-            <p>Aplica las 18 escalas autonómicas LIRPF con mínimo familiar por descendientes, o el régimen especial de impatriados (Ley Beckham 24% hasta 600.000 €).</p>
+            <h3>Semáforo IRPF, 19 CCAA y Ley Beckham</h3>
+            <p>Aplica las 19 escalas autonómicas LIRPF con mínimo familiar por descendientes, o el régimen especial de impatriados (Ley Beckham 24% hasta 600.000 €).</p>
           </article>
 
           <article class="card">
-            <div class="card-badge">⚠️</div>
-            <h3>Alerta Multi-Pagador (Art. 96)</h3>
-            <p>Detecta automáticamente cuando cobras de dos o más empresas en el mismo año y calcula el tipo IRPF exacto que conviene pedir a RRHH en los meses restantes.</p>
+            <div class="card-badge">⏱️</div>
+            <h3>Guardias Pro, Horas Extra y Pensiones CSV</h3>
+            <p>Audita guardias con desglose día a día, semana completa en 1 clic, importación <code>.ics</code>, borrador de reclamación a RRHH y carga masiva de aportaciones al plan de pensiones por CSV.</p>
           </article>
 
           <article class="card">
@@ -585,7 +585,7 @@
           <ul class="security-list">
             <li><strong>PostgreSQL Row Level Security (RLS):</strong> aislamiento forzado a nivel de fila por UUID inmutable y Data API pública revocada.</li>
             <li><strong>Validación cruzada NIF/NIE (módulo 23):</strong> rechaza automáticamente cualquier nómina PDF cuyo titular no coincida con tu cuenta.</li>
-            <li><strong>Protección persistente contra fuerza bruta:</strong> contraseñas con <code>scrypt</code>, sesiones JWT firmadas y limitación de intentos en base de datos.</li>
+            <li><strong>Acceso sin fricción y cifrado en reposo:</strong> entra con <strong>Google OAuth 2.0</strong>, <strong>Magic Link</strong>, Passkeys (WebAuthn) o 2FA TOTP; NIF y secretos cifrados con <code>MultiFernet</code> + índice ciego HMAC-SHA256.</li>
             <li><strong>Control total RGPD (Arts. 17 y 20):</strong> descarga completa de tus datos en JSON y derecho al olvido con borrado permanente en cascada.</li>
           </ul>
         </div>

@@ -237,9 +237,9 @@
         <div class="hero-frame">
           <img src="../og-preview.jpg" alt="FiscalTracker FinTech dashboard for Spanish payroll and IRPF tax analytics" width="1376" height="768" />
           <div class="hero-bar">
-            <span>● Multi-Tenant PostgreSQL RLS</span>
-            <span>● 18 Regions + Beckham Law</span>
-            <span>● NIF/NIE Ownership Guard</span>
+            <span>● Google Login · Magic Link · Passkeys</span>
+            <span>● 19 Regions + Beckham Law</span>
+            <span>● PDF &amp; Google Drive Import</span>
           </div>
         </div>
       </div>
@@ -255,20 +255,20 @@
         <div class="grid-3">
           <article class="card">
             <div class="card-badge">📄</div>
-            <h3>Batch Payslip PDF Parsing</h3>
-            <p>Drop your whole year of Spanish payslips at once. Automatically extracts gross salary, Social Security, IRPF withholdings, in-kind tax, and net pay — plus manual entry for scanned PDFs.</p>
+            <h3>Batch PDF &amp; Google Drive Import</h3>
+            <p>Drop your whole year of Spanish payslips or import them directly from <strong>Google Drive</strong> (minimal <code>drive.file</code> scope). Extracts gross, Social Security, IRPF, and net pay in seconds.</p>
           </article>
 
           <article class="card">
             <div class="card-badge">🚦</div>
-            <h3>18 Regions, Family Allowance &amp; Beckham Law</h3>
+            <h3>19 Regions, Family Allowance &amp; Beckham Law</h3>
             <p>Calculates progressive state + regional IRPF scales with dependent deductions (Art. 58), or switches to the special expat Beckham Law regime (24% flat up to €600k).</p>
           </article>
 
           <article class="card">
-            <div class="card-badge">⚠️</div>
-            <h3>Two-Payer Alert (Art. 96 LIRPF)</h3>
-            <p>Changed jobs mid-year? FiscalTracker detects multiple employers, checks the €1,500 second-payer threshold, and calculates the exact IRPF % to request from HR.</p>
+            <div class="card-badge">⏱️</div>
+            <h3>On-Call Pro, Overtime &amp; Pensions CSV</h3>
+            <p>Audit on-call shifts with day-by-day breakdowns, 1-click 7-day schedules, <code>.ics</code> import, HR claim drafts, and drag &amp; drop CSV pension imports.</p>
           </article>
 
           <article class="card">
@@ -280,7 +280,7 @@
           <article class="card">
             <div class="card-badge">📈</div>
             <h3>Monthly &amp; Year-over-Year Analytics</h3>
-            <p>Track monthly net take-home vs. taxes, total tax + SS burden percentage, and year-over-year compensation growth in interactive Plotly charts.</p>
+            <p>Track monthly net take-home vs. taxes, total tax + SS burden percentage, and year-over-year compensation growth in crisp interactive SVG charts with 1-key Privacy Mode (<code>P</code>).</p>
           </article>
 
           <article class="card">
@@ -314,7 +314,7 @@
           <ul class="security-list">
             <li><strong>PostgreSQL Row Level Security (RLS):</strong> forced row-level tenant isolation bound to an immutable UUID with public Data API fully revoked.</li>
             <li><strong>Mod-23 NIF/NIE Ownership Guard:</strong> automatically blocks any uploaded PDF whose Spanish tax ID does not match the logged-in user.</li>
-            <li><strong>Persistent Brute-Force Protection:</strong> <code>scrypt</code> password hashing, signed JWTs, and database-backed rate limiting (SHA-256 only, zero PII).</li>
+            <li><strong>Frictionless Auth &amp; Encryption at Rest:</strong> sign in via <strong>Google OAuth 2.0</strong>, <strong>Magic Link</strong>, Passkeys (WebAuthn), or 2FA TOTP; NIFs and secrets protected with <code>MultiFernet</code> + HMAC-SHA256 blind indexes.</li>
             <li><strong>Full GDPR Rights (Arts. 17 &amp; 20):</strong> 1-click JSON data portability and permanent cascade account erasure anytime.</li>
           </ul>
         </div>

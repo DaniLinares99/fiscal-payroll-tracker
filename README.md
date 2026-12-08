@@ -13,12 +13,19 @@ Plataforma **SaaS multi-tenant** para el análisis seguro de **nóminas español
 
 ---
 
-## 📸 Capturas de Pantalla *(optimizadas para LinkedIn & móvil)*
+## 📸 Capturas de Pantalla *(Escritorio & Móvil PWA)*
 
-| Vista Escritorio (Dashboard + Gráficos) | Vista Móvil (PWA `100dvh` + Modo Privacidad) |
-| :---: | :---: |
-| *<!-- Añade aquí: ![Dashboard](docs/screenshots/desktop-dashboard.png) -->* | *<!-- Añade aquí: ![Móvil PWA](docs/screenshots/mobile-pwa.png) -->* |
-| Gráficos mensuales SVG, Donut YTD, Semáforo de Retención y Simulador «Qué pasa si…» | Login sin scroll (`100dvh`), barra inferior móvil y difuminado instantáneo **👁️** |
+### 💻 Vista Escritorio (Dashboard · Guardias Pro · Nóminas)
+
+| Dashboard & Semáforo IRPF | Auditor de Guardias (Desglose Día a Día) | Historial de Nóminas |
+| :---: | :---: | :---: |
+| ![Dashboard Escritorio](docs/screenshots/desktop-dashboard.png) | ![Guardias Escritorio](docs/screenshots/desktop-oncall.png) | ![Nóminas Escritorio](docs/screenshots/desktop-payrolls.png) |
+
+### 📱 Vista Móvil PWA (`100dvh` + Barra Inferior + Modo Privacidad `👁️`)
+
+| Dashboard Móvil | Guardias & Reclamación RRHH | Nóminas Móvil |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/mobile-dashboard.jpg" alt="Dashboard Móvil" width="240" /> | <img src="docs/screenshots/mobile-oncall.jpg" alt="Guardias Móvil" width="240" /> | <img src="docs/screenshots/mobile-payrolls.jpg" alt="Nóminas Móvil" width="240" /> |
 
 ---
 
