@@ -54,6 +54,8 @@ const state = {
   deductionsBreakdown: null,
   deductionsCatalog: null,
   demoDeductionsRegion: "Madrid",
+  jointCompareResult: null,
+  jointCompareInput: { gross: "22000", ss: "" },
   yearlyHistory: [],
   adminData: null,
   adminSearch: "",
@@ -1237,6 +1239,83 @@ function renderDeductionsView(es) {
     ${bd && bd.warnings && bd.warnings.length ? bd.warnings.map((w) => `<div class="alert alert-warn">⚠️ ${esc(w)}</div>`).join("") : ""}
     ${state.user.is_beckham_regime ? `<div class="alert alert-warn">⚖️ <strong>Ley Beckham (24%):</strong> ${es ? "Con este régimen especial no aplican reducciones ni deducciones del régimen general LIRPF." : "Special 24% expat regime does not apply general LIRPF deductions."}</div>` : ""}
 
+    ${bd && bd.brackets_breakdown && bd.brackets_breakdown.length ? `
+    <details class="ded-section" open>
+      <summary>📈 ${es ? `Tramos IRPF en ${esc(activeRegion)}: Tipo Medio (${pct(bd.effective_rate_pct)}) vs. Tipo Marginal (${pct(bd.marginal_rate_pct)})` : `IRPF Brackets in ${esc(activeRegion)}: Effective (${pct(bd.effective_rate_pct)}) vs. Marginal (${pct(bd.marginal_rate_pct)})`}</summary>
+      <div class="ded-section-body">
+        <div class="alert alert-ok" style="margin:0;">
+          🧠 <strong>${es ? "Mito desmontado:" : "Myth buster:"}</strong> ${es ? `El IRPF es progresivo por tramos. Solo tributas al <strong>${pct(bd.marginal_rate_pct)}</strong> por el último euro de tu base: de tus próximos <strong>1.000 €</strong> de subida salarial te quedarás aprox. <strong class="sensitive">${eur(bd.next_1000_eur_net_gain)}</strong> netos (IRPF marginal).` : `IRPF is progressive per slice. You only pay <strong>${pct(bd.marginal_rate_pct)}</strong> on your top euros: out of a <strong>1,000 €</strong> raise, you keep ~<strong class="sensitive">${eur(bd.next_1000_eur_net_gain)}</strong> after marginal IRPF.`}
+        </div>
+        <div class="bracket-list">
+          ${bd.brackets_breakdown.map((b) => {
+            const rangeTxt = b.to_eur == null ? `> ${eur(b.from_eur)}` : `${eur(b.from_eur)} – ${eur(b.to_eur)}`;
+            return `
+              <div class="bracket-row ${b.is_current_marginal ? "current" : ""}">
+                <div class="bracket-head">
+                  <span><strong>${rangeTxt}</strong> ${b.is_current_marginal ? `<span class="badge-ok">← ${es ? "Tu tramo marginal" : "Current marginal"}</span>` : ""}</span>
+                  <span><strong>${pct(b.combined_rate_pct)}</strong> <span style="color:var(--muted);font-size:0.74rem;">(${pct(b.state_rate_pct)} + ${pct(b.autonomic_rate_pct)})</span></span>
+                </div>
+                <div class="bracket-bar-track"><div class="bracket-bar-fill" style="width:${Math.min(100, Math.max(0, Number(b.fill_pct)))}%;"></div></div>
+                <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:var(--muted);">
+                  <span>${es ? "Base en tramo:" : "Taxable in slice:"} <strong class="sensitive" style="color:var(--text);">${eur(b.amount_in_bracket)}</strong></span>
+                  <span>${es ? "Cuota:" : "Tax:"} <strong class="sensitive" style="color:var(--text);">${eur(b.tax_in_bracket)}</strong></span>
+                </div>
+              </div>`;
+          }).join("")}
+        </div>
+      </div>
+    </details>` : ""}
+
+    ${bd && bd.optimization_tips && bd.optimization_tips.length ? `
+    <details class="ded-section" open>
+      <summary>💡 ${es ? `Asistente de Optimización Pre-Cierre (${bd.optimization_tips.length} oportunidades detectadas)` : `Year-End Tax Optimizer (${bd.optimization_tips.length} opportunities)`}</summary>
+      <div class="ded-section-body">
+        <div class="opt-tips-grid">
+          ${bd.optimization_tips.map((t) => `
+            <div class="opt-tip-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
+                <span class="badge-info">${esc(t.category)}</span>
+                <span class="badge-ok">+${eur(t.estimated_savings_eur)} ${es ? "ahorro est." : "est. save"}</span>
+              </div>
+              <strong style="font-size:0.9rem;">${esc(t.title)}</strong>
+              <p style="font-size:0.77rem;color:var(--muted);margin:0;line-height:1.4;">${esc(t.description)}</p>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    </details>` : ""}
+
+    <details class="ded-section" ${state.jointCompareResult ? "open" : ""}>
+      <summary>👫 ${es ? "Comparador en 1 clic: Declaración Individual vs. Conjunta (Art. 84)" : "1-Click Comparator: Individual vs. Joint Filing (Art. 84)"}</summary>
+      <div class="ded-section-body">
+        <p style="font-size:0.82rem;color:var(--muted);margin:0;">${es ? "Introduce los ingresos brutos anuales de tu cónyuge para comprobar al instante si os conviene más presentar 2 declaraciones individuales o 1 conjunta (+3.400 € de reducción en base)." : "Enter your spouse's annual gross salary to see whether 2 individual returns or 1 joint return (+3,400 € base reduction) saves more IRPF."}</p>
+        <form id="joint-compare-form" class="field-row" style="align-items:end;">
+          <div class="field" style="margin-bottom:0;">
+            <label for="jc-gross">${es ? "Bruto anual cónyuge (€)" : "Spouse annual gross (€)"}</label>
+            <input id="jc-gross" type="number" min="0" step="0.01" required value="${esc(state.jointCompareInput.gross)}"/>
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label for="jc-ss">${es ? "SS anual cónyuge (€ · opcional)" : "Spouse annual SS (€ · optional)"}</label>
+            <input id="jc-ss" type="number" min="0" step="0.01" placeholder="${es ? "Auto ~6,45%" : "Auto ~6.45%"}" value="${esc(state.jointCompareInput.ss)}"/>
+          </div>
+          <button class="btn btn-primary btn-sm" type="submit">⚖️ ${es ? "Comparar ahora" : "Compare now"}</button>
+        </form>
+        ${state.jointCompareResult ? `
+          <div class="joint-verdict">
+            <div style="font-size:0.95rem;font-weight:700;color:var(--emerald-bright);margin-bottom:0.55rem;">
+              ✅ ${esc(es ? state.jointCompareResult.verdict_es : state.jointCompareResult.verdict_en)}
+            </div>
+            <div class="detail-grid" style="margin:0;">
+              <div class="detail-item"><span>${es ? "Tu cuota individual" : "Your individual tax"}</span><strong class="sensitive">${eur(state.jointCompareResult.taxpayer_individual_irpf)}</strong></div>
+              <div class="detail-item"><span>${es ? "Cuota cónyuge individual" : "Spouse individual tax"}</span><strong class="sensitive">${eur(state.jointCompareResult.spouse_individual_irpf)}</strong></div>
+              <div class="detail-item"><span>${es ? "Total 2× Individuales" : "Total 2× Individual"}</span><strong class="sensitive">${eur(state.jointCompareResult.individual_total_irpf)}</strong></div>
+              <div class="detail-item" style="border-color:var(--border-accent);"><span>${es ? "Total Declaración Conjunta" : "Total Joint Filing"}</span><strong class="sensitive">${eur(state.jointCompareResult.joint_total_irpf)}</strong></div>
+            </div>
+          </div>
+        ` : ""}
+      </div>
+    </details>
+
     <form id="ded-form">
       <div class="panel" style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">
         <div>
@@ -2327,6 +2406,31 @@ function renderApp() {
       const curPayload = collectDeductionsForm();
       curPayload.regional_items = {};
       await submitDeductions(curPayload, null, "");
+    };
+  }
+  const jointForm = document.getElementById("joint-compare-form");
+  if (jointForm) {
+    jointForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const spGross = document.getElementById("jc-gross").value || "0";
+      const spSs = document.getElementById("jc-ss").value || "";
+      state.jointCompareInput = { gross: spGross, ss: spSs };
+      const endpoint = state.isDemo ? "/api/v1/demo/deductions/compare-joint" : "/api/v1/deductions/compare-joint";
+      await withBusy(e.submitter, es ? "Comparando…" : "Comparing…", async () => {
+        try {
+          const res = await api(endpoint, {
+            method: "POST",
+            body: JSON.stringify({
+              year: state.year,
+              spouse_annual_gross: String(spGross),
+              spouse_annual_ss: spSs !== "" ? String(spSs) : null,
+              region: state.isDemo ? state.demoDeductionsRegion : null,
+            }),
+          });
+          state.jointCompareResult = res.comparison;
+          render();
+        } catch (err) { toast(err.message, "err"); }
+      });
     };
   }
 

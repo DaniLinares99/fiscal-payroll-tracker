@@ -16,6 +16,7 @@ from src.config import get_settings
 from src.deductions import (
     TaxDeductionsInput,
     calculate_irpf_with_deductions,
+    compare_individual_vs_joint,
     get_deductions_catalog,
 )
 from src.engine import compute_fiscal_summary
@@ -285,9 +286,26 @@ def test_api_deductions_multitenant_isolation_gdpr_and_demo(
         assert Decimal(get_b.json()["deductions"]["donations_ngo_eur"]) == Decimal("0.00")
         assert get_b.json()["deductions"]["regional_items"] == {}
 
-        # Summary reflects saved deductions for User A
+        # Summary reflects saved deductions for User A + WOW brackets & tips
         sum_a = client.get("/api/v1/fiscal/summary?year=2026", headers=hdr_a).json()
         assert Decimal(sum_a["summary"]["deductions_savings_eur"]) > Decimal("0.00")
+        assert len(sum_a["deductions_breakdown"]["brackets_breakdown"]) >= 5
+
+        # Joint vs Individual API (authenticated + demo)
+        jc_a = client.post(
+            "/api/v1/deductions/compare-joint",
+            headers=hdr_a,
+            json={"year": 2026, "spouse_annual_gross": "0.00"},
+        )
+        assert jc_a.status_code == 200
+        assert jc_a.json()["comparison"]["recommended_mode"] == "joint"
+
+        jc_demo = client.post(
+            "/api/v1/demo/deductions/compare-joint",
+            json={"year": 2026, "spouse_annual_gross": "38000.00", "region": "Madrid"},
+        )
+        assert jc_demo.status_code == 200
+        assert jc_demo.json()["comparison"]["recommended_mode"] == "individual"
 
         # GDPR Art. 20 export includes User A's tax_deductions
         exp_a = client.get("/api/v1/fiscal/export.json", headers=hdr_a).json()
@@ -315,3 +333,50 @@ def test_api_deductions_multitenant_isolation_gdpr_and_demo(
         assert client.get("/api/v1/deductions").status_code == 401
     finally:
         _cleanup_client()
+
+
+def test_brackets_visualizer_optimization_tips_and_joint_comparator() -> None:
+    bd = calculate_irpf_with_deductions(
+        annual_gross=Decimal("45000.00"),
+        annual_ss=Decimal("2902.50"),
+        autonomous_region="Madrid",
+        remaining_pension_margin=Decimal("1500.00"),
+    )
+    assert len(bd.brackets_breakdown) >= 6
+    current_slices = [s for s in bd.brackets_breakdown if s.is_current_marginal]
+    assert len(current_slices) == 1
+    assert bd.marginal_rate_pct > bd.effective_rate_pct
+    assert Decimal("500.00") < bd.next_1000_eur_net_gain < Decimal("900.00")
+    tip_cats = {t.category for t in bd.optimization_tips}
+    assert {"Previsión", "Mecenazgo", "Empresa"} <= tip_cats
+
+    # Beckham regime has 24% flat marginal slice
+    bk = calculate_irpf_with_deductions(
+        annual_gross=Decimal("90000.00"),
+        annual_ss=Decimal("3800.00"),
+        is_beckham_regime=True,
+    )
+    assert bk.marginal_rate_pct == Decimal("24.00")
+    assert bk.next_1000_eur_net_gain == Decimal("760.00")
+    assert bk.optimization_tips == []
+
+    # Joint wins when spouse has no income; Individual wins when both earn 40k
+    j_wins = compare_individual_vs_joint(
+        taxpayer_gross=Decimal("42000.00"),
+        taxpayer_ss=Decimal("2709.00"),
+        spouse_gross=Decimal("0.00"),
+        autonomous_region="Madrid",
+        dependents_count=1,
+    )
+    assert j_wins.recommended_mode == "joint"
+    assert j_wins.savings_eur > Decimal("500.00")
+
+    i_wins = compare_individual_vs_joint(
+        taxpayer_gross=Decimal("40000.00"),
+        taxpayer_ss=Decimal("2580.00"),
+        spouse_gross=Decimal("40000.00"),
+        autonomous_region="Madrid",
+        dependents_count=1,
+    )
+    assert i_wins.recommended_mode == "individual"
+    assert i_wins.savings_eur > Decimal("1000.00")

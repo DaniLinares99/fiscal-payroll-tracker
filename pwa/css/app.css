@@ -475,3 +475,63 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
   color: var(--emerald-bright);
   border-bottom-color: var(--border-accent);
 }
+
+/* Visual IRPF Brackets, Optimization Tips & Joint Filing Comparator */
+.bracket-list { display: grid; gap: 0.55rem; margin-top: 0.75rem; }
+.bracket-row {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 0.6rem 0.85rem;
+  display: grid;
+  gap: 0.35rem;
+}
+.bracket-row.current {
+  border-color: var(--border-accent);
+  background: rgba(16, 185, 129, 0.08);
+}
+.bracket-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+.bracket-bar-track {
+  width: 100%;
+  height: 8px;
+  background: rgba(148, 163, 184, 0.14);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.bracket-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10B981, #34D399);
+  transition: width 0.3s ease;
+}
+.bracket-row.current .bracket-bar-fill {
+  background: linear-gradient(90deg, #10B981, #F59E0B);
+}
+.opt-tips-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 0.75rem;
+  margin-top: 0.65rem;
+}
+.opt-tip-card {
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid var(--border-accent);
+  border-radius: 13px;
+  padding: 0.85rem 0.95rem;
+  display: grid;
+  gap: 0.38rem;
+}
+.joint-verdict {
+  margin-top: 0.85rem;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid var(--border-accent);
+  border-radius: 13px;
+  padding: 0.95rem 1.05rem;
+}

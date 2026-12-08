@@ -435,6 +435,7 @@ def compute_fiscal_summary(
     is_beckham_regime: bool = False,
     dependents_count: int = 0,
     pension_deduction: Decimal = Decimal("0.00"),
+    remaining_pension_margin: Decimal = Decimal("0.00"),
     tax_deductions: TaxDeductionsInput | None = None,
 ) -> FiscalSummary:
     """Compute YTD fiscal totals, effective IRPF rate, and end-of-year Renta projection."""
@@ -577,6 +578,7 @@ def compute_fiscal_summary(
             dependents_count=dependents_count,
             flexible_exempt_total=projected_flexible_exempt,
             pension_deduction=pension_deduction,
+            remaining_pension_margin=remaining_pension_margin,
             deductions=tax_deductions,
         )
         estimated_liability = breakdown.final_irpf_liability

@@ -60,6 +60,7 @@ from src.database import (
 from src.deductions import (
     TaxDeductionsInput,
     calculate_irpf_with_deductions,
+    compare_individual_vs_joint,
     get_deductions_catalog,
 )
 from src.engine import (
@@ -187,6 +188,13 @@ class DemoDeductionsPreviewRequest(BaseModel):
     year: int = Field(default=2026, ge=2020, le=2100)
     region: str = Field(default="Madrid", max_length=64)
     deductions: TaxDeductionsInput = Field(default_factory=TaxDeductionsInput)
+
+
+class JointCompareRequest(BaseModel):
+    year: int = Field(default=2026, ge=2000, le=2100)
+    spouse_annual_gross: Decimal = Field(default=Decimal("0.00"), ge=0, le=Decimal("2000000.00"))
+    spouse_annual_ss: Decimal | None = Field(default=None, ge=0, le=Decimal("200000.00"))
+    region: str | None = Field(default=None, max_length=64)
 
 
 def _set_session_cookie(response: Response, token: str) -> None:
@@ -997,6 +1005,7 @@ def create_app() -> FastAPI:
             is_beckham_regime=profile.is_beckham_regime,
             dependents_count=profile.dependents_count,
             pension_deduction=pension_summary.deductible_amount,
+            remaining_pension_margin=pension_summary.remaining_individual_margin,
             deductions=demo_ded_input,
         )
         return {
@@ -1071,6 +1080,7 @@ def create_app() -> FastAPI:
         demo_data = demo_sandbox(year=payload.year)
         payrolls = [PayrollRead.model_validate(p) for p in demo_data["payrolls"]]
         pension_ded = Decimal(str(demo_data["pension_summary"]["deductible_amount"]))
+        pension_margin = Decimal(str(demo_data["pension_summary"]["remaining_individual_margin"]))
         summary = compute_fiscal_summary(
             payrolls,
             year=payload.year,
@@ -1079,6 +1089,7 @@ def create_app() -> FastAPI:
             is_beckham_regime=False,
             dependents_count=0,
             pension_deduction=pension_ded,
+            remaining_pension_margin=pension_margin,
             tax_deductions=payload.deductions,
         )
         breakdown = calculate_irpf_with_deductions(
@@ -1088,6 +1099,7 @@ def create_app() -> FastAPI:
             is_beckham_regime=False,
             dependents_count=0,
             pension_deduction=pension_ded,
+            remaining_pension_margin=pension_margin,
             deductions=payload.deductions,
         )
         return {
@@ -1096,6 +1108,23 @@ def create_app() -> FastAPI:
             "catalog": get_deductions_catalog(payload.region),
             "summary": summary.model_dump(mode="json"),
         }
+
+    @app.post("/api/v1/demo/deductions/compare-joint")
+    def demo_compare_joint(payload: JointCompareRequest) -> dict[str, Any]:
+        demo_data = demo_sandbox(year=payload.year)
+        summary = FiscalSummary.model_validate(demo_data["summary"])
+        pension_ded = Decimal(str(demo_data["pension_summary"]["deductible_amount"]))
+        region = payload.region or summary.autonomous_region
+        result = compare_individual_vs_joint(
+            taxpayer_gross=summary.projected_annual_gross,
+            taxpayer_ss=summary.projected_annual_ss,
+            spouse_gross=payload.spouse_annual_gross,
+            spouse_ss=payload.spouse_annual_ss,
+            autonomous_region=region,
+            dependents_count=summary.dependents_count,
+            pension_deduction=pension_ded,
+        )
+        return {"comparison": result.model_dump(mode="json")}
 
     @app.get("/api/v1/demo/holidays")
     def demo_holidays(
@@ -1338,6 +1367,7 @@ def create_app() -> FastAPI:
             is_beckham_regime=ctx.user.is_beckham_regime,
             dependents_count=ctx.user.dependents_count,
             pension_deduction=pen_summary.deductible_amount,
+            remaining_pension_margin=pen_summary.remaining_individual_margin,
             tax_deductions=tax_deductions,
         )
         return summary, payrolls, pensions, pen_summary, tax_deductions
@@ -1380,6 +1410,7 @@ def create_app() -> FastAPI:
                 dependents_count=ctx.user.dependents_count,
                 flexible_exempt_total=proj_flex,
                 pension_deduction=pen_summary.deductible_amount,
+                remaining_pension_margin=pen_summary.remaining_individual_margin,
                 deductions=tax_ded,
             ).model_dump(mode="json")
 
@@ -1766,6 +1797,7 @@ def create_app() -> FastAPI:
             dependents_count=ctx.user.dependents_count,
             flexible_exempt_total=proj_flex,
             pension_deduction=pen_summary.deductible_amount,
+            remaining_pension_margin=pen_summary.remaining_individual_margin,
             deductions=tax_ded,
         )
         return {
@@ -1804,6 +1836,7 @@ def create_app() -> FastAPI:
             dependents_count=ctx.user.dependents_count,
             flexible_exempt_total=proj_flex,
             pension_deduction=pen_summary.deductible_amount,
+            remaining_pension_margin=pen_summary.remaining_individual_margin,
             deductions=tax_ded,
         )
         return {
@@ -1813,6 +1846,37 @@ def create_app() -> FastAPI:
             "catalog": get_deductions_catalog(ctx.user.autonomous_region),
             "summary": summary.model_dump(mode="json"),
         }
+
+    @app.post("/api/v1/deductions/compare-joint")
+    def compare_joint_endpoint(
+        payload: JointCompareRequest,
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+        deductions_repo: TaxDeductionsRepository = Depends(get_deductions_repo),
+    ) -> dict[str, Any]:
+        summary, payrolls, _, pen_summary, tax_ded = _build_year_summary(
+            ctx, payload.year, payroll_repo, pension_repo, deductions_repo
+        )
+        total_flex = sum((p.flexible_exempt_amount for p in payrolls), Decimal("0.00"))
+        distinct_m = len({p.month for p in payrolls})
+        proj_flex = (
+            (total_flex / Decimal(distinct_m)) * Decimal("12")
+            if 0 < distinct_m < 12
+            else total_flex
+        )
+        res = compare_individual_vs_joint(
+            taxpayer_gross=summary.projected_annual_gross,
+            taxpayer_ss=summary.projected_annual_ss,
+            spouse_gross=payload.spouse_annual_gross,
+            spouse_ss=payload.spouse_annual_ss,
+            autonomous_region=ctx.user.autonomous_region,
+            dependents_count=ctx.user.dependents_count,
+            flexible_exempt_total=proj_flex,
+            pension_deduction=pen_summary.deductible_amount,
+            deductions=tax_ded,
+        )
+        return {"comparison": res.model_dump(mode="json")}
 
     # ==========================================================================
     # Pension Contributions

@@ -1052,6 +1052,44 @@ class RegionalEligibilityItem(BaseModel):
     computed_deduction: str = "0.00"
 
 
+class IrpfBracketSlice(BaseModel):
+    """Single combined state + regional IRPF bracket slice for visual waterfall."""
+
+    from_eur: Decimal
+    to_eur: Decimal | None = None
+    state_rate_pct: Decimal
+    autonomic_rate_pct: Decimal
+    combined_rate_pct: Decimal
+    amount_in_bracket: Decimal
+    tax_in_bracket: Decimal
+    fill_pct: Decimal
+    is_current_marginal: bool = False
+
+
+class OptimizationTip(BaseModel):
+    """Actionable year-end tax optimization suggestion with estimated EUR savings."""
+
+    category: str
+    title: str
+    description: str
+    estimated_savings_eur: Decimal
+    priority: Literal["high", "medium", "info"] = "medium"
+
+
+class JointVsIndividualResult(BaseModel):
+    """Comparison between 2 separate individual Renta filings vs. 1 joint filing."""
+
+    taxpayer_individual_irpf: Decimal
+    spouse_individual_irpf: Decimal
+    individual_total_irpf: Decimal
+    joint_total_irpf: Decimal
+    recommended_mode: Literal["joint", "individual"]
+    savings_eur: Decimal
+    spouse_estimated_ss: Decimal
+    verdict_es: str
+    verdict_en: str
+
+
 class DeductionCalculationBreakdown(BaseModel):
     """Full AEAT cascade calculation output comparing baseline vs. deductions-adjusted IRPF."""
 
@@ -1082,6 +1120,11 @@ class DeductionCalculationBreakdown(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     applied_items: list[AppliedDeductionLine] = Field(default_factory=list)
     regional_items_status: list[RegionalEligibilityItem] = Field(default_factory=list)
+    brackets_breakdown: list[IrpfBracketSlice] = Field(default_factory=list)
+    marginal_rate_pct: Decimal = Decimal("0.00")
+    effective_rate_pct: Decimal = Decimal("0.00")
+    next_1000_eur_net_gain: Decimal = Decimal("1000.00")
+    optimization_tips: list[OptimizationTip] = Field(default_factory=list)
 
 
 # ==============================================================================
@@ -1184,6 +1227,358 @@ def _compute_quotas(
     )
 
 
+def _lookup_rate(
+    midpoint: Decimal,
+    brackets: tuple[tuple[Decimal | None, Decimal], ...],
+) -> Decimal:
+    """Return marginal tax rate from a progressive bracket tuple for a slice midpoint."""
+    for upper, rate in brackets:
+        if upper is None or midpoint <= upper:
+            return rate
+    return brackets[-1][1] if brackets else _ZERO
+
+
+def compute_irpf_brackets_breakdown(
+    *,
+    liquidable_base: Decimal,
+    autonomous_region: str,
+    is_beckham_regime: bool,
+    final_irpf_liability: Decimal,
+    taxable_gross: Decimal,
+) -> tuple[list[IrpfBracketSlice], Decimal, Decimal, Decimal]:
+    """Build combined state+regional IRPF bracket bars + marginal/effective summary."""
+    from src.engine import (
+        AUTONOMIC_IRPF_BRACKETS,
+        BECKHAM_LOWER_RATE,
+        BECKHAM_THRESHOLD,
+        BECKHAM_UPPER_RATE,
+        STATE_IRPF_BRACKETS,
+    )
+
+    if taxable_gross <= _ZERO:
+        return [], _ZERO, _ZERO, Decimal("1000.00")
+
+    effective_rate = max(
+        _ZERO, _q((final_irpf_liability / taxable_gross) * Decimal("100"))
+    )
+
+    if is_beckham_regime:
+        slices = [
+            IrpfBracketSlice(
+                from_eur=_ZERO,
+                to_eur=BECKHAM_THRESHOLD,
+                state_rate_pct=_q(BECKHAM_LOWER_RATE * Decimal("100")),
+                autonomic_rate_pct=_ZERO,
+                combined_rate_pct=_q(BECKHAM_LOWER_RATE * Decimal("100")),
+                amount_in_bracket=_q(min(taxable_gross, BECKHAM_THRESHOLD)),
+                tax_in_bracket=_q(min(taxable_gross, BECKHAM_THRESHOLD) * BECKHAM_LOWER_RATE),
+                fill_pct=_q(
+                    min(Decimal("100"), (taxable_gross / BECKHAM_THRESHOLD) * Decimal("100"))
+                ),
+                is_current_marginal=taxable_gross <= BECKHAM_THRESHOLD,
+            ),
+            IrpfBracketSlice(
+                from_eur=BECKHAM_THRESHOLD,
+                to_eur=None,
+                state_rate_pct=_q(BECKHAM_UPPER_RATE * Decimal("100")),
+                autonomic_rate_pct=_ZERO,
+                combined_rate_pct=_q(BECKHAM_UPPER_RATE * Decimal("100")),
+                amount_in_bracket=_q(max(_ZERO, taxable_gross - BECKHAM_THRESHOLD)),
+                tax_in_bracket=_q(
+                    max(_ZERO, taxable_gross - BECKHAM_THRESHOLD) * BECKHAM_UPPER_RATE
+                ),
+                fill_pct=Decimal("100.00") if taxable_gross > BECKHAM_THRESHOLD else _ZERO,
+                is_current_marginal=taxable_gross > BECKHAM_THRESHOLD,
+            ),
+        ]
+        marginal_rate = (
+            Decimal("47.00") if taxable_gross > BECKHAM_THRESHOLD else Decimal("24.00")
+        )
+        next_1000 = _q(Decimal("1000") * (Decimal("1") - (marginal_rate / Decimal("100"))))
+        return slices, marginal_rate, effective_rate, next_1000
+
+    auto_brackets = AUTONOMIC_IRPF_BRACKETS.get(
+        autonomous_region, AUTONOMIC_IRPF_BRACKETS["Estatal (Referencia)"]
+    )
+    boundaries = sorted(
+        {
+            b
+            for table in (STATE_IRPF_BRACKETS, auto_brackets)
+            for b, _ in table
+            if b is not None
+        }
+    )
+    intervals: list[tuple[Decimal, Decimal | None]] = []
+    prev = _ZERO
+    for bound in boundaries:
+        if bound > prev:
+            intervals.append((prev, bound))
+            prev = bound
+    intervals.append((prev, None))
+
+    slices = []
+    marginal_rate = _ZERO
+    marginal_assigned = False
+    for idx, (low, high) in enumerate(intervals):
+        mid = ((low + high) / Decimal("2")) if high is not None else (low + Decimal("1000"))
+        st_rate = _lookup_rate(mid, STATE_IRPF_BRACKETS)
+        au_rate = _lookup_rate(mid, auto_brackets)
+        comb_rate = st_rate + au_rate
+
+        if high is None:
+            amt = max(_ZERO, liquidable_base - low)
+            fill = Decimal("100.00") if amt > _ZERO else _ZERO
+            is_marg = (liquidable_base > low) or (not marginal_assigned)
+        else:
+            width = high - low
+            amt = max(_ZERO, min(liquidable_base, high) - low)
+            fill = _q((amt / width) * Decimal("100")) if width > _ZERO else _ZERO
+            is_marg = (not marginal_assigned) and (
+                (liquidable_base <= high and liquidable_base > low)
+                or (idx == 0 and liquidable_base <= _ZERO)
+            )
+        if is_marg:
+            marginal_assigned = True
+            marginal_rate = _q(comb_rate * Decimal("100"))
+
+        slices.append(
+            IrpfBracketSlice(
+                from_eur=_q(low),
+                to_eur=_q(high) if high is not None else None,
+                state_rate_pct=_q(st_rate * Decimal("100")),
+                autonomic_rate_pct=_q(au_rate * Decimal("100")),
+                combined_rate_pct=_q(comb_rate * Decimal("100")),
+                amount_in_bracket=_q(amt),
+                tax_in_bracket=_q(amt * comb_rate),
+                fill_pct=fill,
+                is_current_marginal=is_marg,
+            )
+        )
+
+    next_1000 = _q(Decimal("1000") * (Decimal("1") - (marginal_rate / Decimal("100"))))
+    return slices, marginal_rate, effective_rate, next_1000
+
+
+def build_optimization_tips(
+    *,
+    is_beckham_regime: bool,
+    taxable_gross: Decimal,
+    flexible_exempt_total: Decimal,
+    marginal_rate_pct: Decimal,
+    net_quota_before_negative: Decimal,
+    remaining_pension_margin: Decimal,
+    inp: TaxDeductionsInput,
+    regional_status: list[RegionalEligibilityItem],
+) -> list[OptimizationTip]:
+    """Generate personalized year-end IRPF tax optimization tips with EUR savings."""
+    if taxable_gross <= _ZERO or is_beckham_regime:
+        return []
+
+    tips: list[OptimizationTip] = []
+    marginal_dec = marginal_rate_pct / Decimal("100")
+
+    if remaining_pension_margin > Decimal("50.00") and marginal_dec > _ZERO:
+        est_pen_save = _q(remaining_pension_margin * marginal_dec)
+        tips.append(
+            OptimizationTip(
+                category="Previsión",
+                title="Aprovecha tu margen en Plan de Pensiones antes del 31/12",
+                description=(
+                    f"Aún puedes aportar {remaining_pension_margin:,.2f} € deducibles a tu plan "
+                    f"individual; a tu tipo marginal ({marginal_rate_pct:.1f}%) reduciría tu "
+                    "factura IRPF."
+                ),
+                estimated_savings_eur=est_pen_save,
+                priority="high",
+            )
+        )
+
+    if inp.donations_ngo_eur < DONATION_TIER1_EUR and net_quota_before_negative >= Decimal("200"):
+        gap = DONATION_TIER1_EUR - inp.donations_ngo_eur
+        est_don_save = _q(gap * DONATION_TIER1_RATE)
+        tips.append(
+            OptimizationTip(
+                category="Mecenazgo",
+                title="Donativos a ONGs con devolución del 80% (Ley 49/2002)",
+                description=(
+                    f"Los primeros 250 € donados desgravan el 80%. Aportando {gap:,.2f} € más, "
+                    f"Hacienda te devuelve {est_don_save:,.2f} € (coste real neto muy reducido)."
+                ),
+                estimated_savings_eur=est_don_save,
+                priority="medium",
+            )
+        )
+
+    unused_reg = [
+        r for r in regional_status if r.eligible and Decimal(r.entered_value or "0") == _ZERO
+    ]
+    if unused_reg:
+        names = ", ".join(r.category for r in unused_reg[:3])
+        max_potential = sum((Decimal(r.max_deduction) for r in unused_reg[:2]), _ZERO)
+        tips.append(
+            OptimizationTip(
+                category="CCAA",
+                title=f"Cumples los límites de {len(unused_reg)} ayudas en tu comunidad",
+                description=(
+                    f"Tu renta actual te permite aplicar deducciones de {names} si tienes "
+                    "facturas o contratos elegibles este año."
+                ),
+                estimated_savings_eur=_q(min(max_potential, net_quota_before_negative)),
+                priority="high",
+            )
+        )
+
+    if flexible_exempt_total == _ZERO and taxable_gross > Decimal("22000.00"):
+        flex_sample = Decimal("2000.00")
+        est_flex_save = _q(flex_sample * marginal_dec)
+        tips.append(
+            OptimizationTip(
+                category="Empresa",
+                title="Valora Retribución Flexible (Ticket Restaurante / Transporte / Seguro)",
+                description=(
+                    f"Destinar 2.000 €/año de tu bruto a retribución flexible exenta (Art. 42) "
+                    f"ahorraría ~{est_flex_save:,.2f} €/año en IRPF."
+                ),
+                estimated_savings_eur=est_flex_save,
+                priority="info",
+            )
+        )
+
+    return tips
+
+
+def compare_individual_vs_joint(
+    *,
+    taxpayer_gross: Decimal,
+    taxpayer_ss: Decimal,
+    spouse_gross: Decimal,
+    spouse_ss: Decimal | None = None,
+    autonomous_region: str = "Madrid",
+    dependents_count: int = 0,
+    flexible_exempt_total: Decimal = Decimal("0.00"),
+    pension_deduction: Decimal = Decimal("0.00"),
+    deductions: TaxDeductionsInput | None = None,
+) -> JointVsIndividualResult:
+    """Compare 2 individual filings vs. 1 biparental joint filing under LIRPF Art. 84."""
+    from src.engine import (
+        AUTONOMIC_IRPF_BRACKETS,
+        GENERAL_WORK_EXPENSES_DEDUCTION,
+        PERSONAL_MINIMUM_ALLOWANCE,
+        STATE_IRPF_BRACKETS,
+        compute_art20_work_reduction,
+        compute_personal_and_family_minimum,
+        compute_progressive_irpf_quota,
+    )
+
+    inp = deductions or TaxDeductionsInput()
+    eff_spouse_ss = (
+        _q(min(spouse_gross, Decimal("58914.00")) * Decimal("0.0645"))
+        if spouse_ss is None
+        else _q(max(_ZERO, spouse_ss))
+    )
+
+    # 1. Taxpayer individual filing
+    taxpayer_ind_inp = inp.model_copy(update={"joint_filing_mode": "individual"})
+    dep_split_min = _ZERO
+    dep_full_bonus = max(
+        _ZERO,
+        compute_personal_and_family_minimum(dependents_count) - PERSONAL_MINIMUM_ALLOWANCE,
+    )
+    split_children = spouse_gross > Decimal("1800.00") and dependents_count > 0
+
+    tp_bd = calculate_irpf_with_deductions(
+        annual_gross=taxpayer_gross,
+        annual_ss=taxpayer_ss,
+        autonomous_region=autonomous_region,
+        is_beckham_regime=False,
+        dependents_count=0 if split_children else dependents_count,
+        flexible_exempt_total=flexible_exempt_total,
+        pension_deduction=pension_deduction,
+        deductions=taxpayer_ind_inp,
+    )
+    tp_ind_quota = tp_bd.final_irpf_liability
+
+    # 2. Spouse individual filing (standard Art.19 + Art.20 + personal min + 50% children if split)
+    autonomic_brackets = AUTONOMIC_IRPF_BRACKETS.get(
+        autonomous_region, AUTONOMIC_IRPF_BRACKETS["Estatal (Referencia)"]
+    )
+    if split_children:
+        dep_split_min = _q(dep_full_bonus / Decimal("2"))
+        # Adjust taxpayer quota downward for their 50% share of dependents allowance
+        tp_base_min = tp_bd.personal_family_minimum + dep_split_min
+        st_q, au_q = _compute_quotas(
+            liquidable_base=tp_bd.liquidable_base,
+            personal_family_minimum=tp_base_min,
+            child_alimony_eur=inp.child_alimony_eur,
+            state_brackets=STATE_IRPF_BRACKETS,
+            autonomic_brackets=autonomic_brackets,
+            progressive_fn=compute_progressive_irpf_quota,
+        )
+        tp_ind_quota = _q(
+            max(_ZERO, st_q - tp_bd.state_quota_deductions)
+            + max(_ZERO, au_q - tp_bd.autonomic_quota_deductions)
+            - tp_bd.ceuta_melilla_bonus
+            - tp_bd.negative_deductions_total
+        )
+
+    sp_previo = max(_ZERO, spouse_gross - eff_spouse_ss)
+    sp_rn = max(_ZERO, sp_previo - GENERAL_WORK_EXPENSES_DEDUCTION)
+    sp_art20 = compute_art20_work_reduction(sp_rn)
+    sp_liq = max(_ZERO, sp_rn - sp_art20 - min(inp.spouse_pension_eur, SPOUSE_PENSION_MAX_EUR))
+    sp_min = PERSONAL_MINIMUM_ALLOWANCE + (dep_split_min if split_children else _ZERO)
+    sp_st, sp_au = _compute_quotas(
+        liquidable_base=sp_liq,
+        personal_family_minimum=sp_min,
+        child_alimony_eur=_ZERO,
+        state_brackets=STATE_IRPF_BRACKETS,
+        autonomic_brackets=autonomic_brackets,
+        progressive_fn=compute_progressive_irpf_quota,
+    )
+    sp_ind_quota = _q(sp_st + sp_au) if spouse_gross > _ZERO else _ZERO
+    ind_total = _q(tp_ind_quota + sp_ind_quota)
+
+    # 3. Joint biparental filing (combined income, 1x Art.19 + 3,400€ joint reduction, Art.84)
+    joint_inp = inp.model_copy(
+        update={"joint_filing_mode": "biparental", "spouse_pension_eur": _ZERO}
+    )
+    joint_bd = calculate_irpf_with_deductions(
+        annual_gross=taxpayer_gross + spouse_gross,
+        annual_ss=taxpayer_ss + eff_spouse_ss,
+        autonomous_region=autonomous_region,
+        is_beckham_regime=False,
+        dependents_count=dependents_count,
+        flexible_exempt_total=flexible_exempt_total,
+        pension_deduction=pension_deduction + min(inp.spouse_pension_eur, SPOUSE_PENSION_MAX_EUR),
+        deductions=joint_inp,
+    )
+    joint_total = joint_bd.final_irpf_liability
+
+    if joint_total < ind_total:
+        rec: Literal["joint", "individual"] = "joint"
+        savings = _q(ind_total - joint_total)
+        v_es = f"Te conviene Declaración Conjunta: ahorras {savings:,.2f} € frente a Individual."
+        v_en = f"Joint Filing wins: you save {savings:,.2f} € compared to two separate returns."
+    else:
+        rec = "individual"
+        savings = _q(joint_total - ind_total)
+        v_es = (
+            f"Te conviene Declaración Individual: ahorras {savings:,.2f} € frente a Conjunta."
+        )
+        v_en = f"Individual Filing wins: you save {savings:,.2f} € compared to Joint Filing."
+
+    return JointVsIndividualResult(
+        taxpayer_individual_irpf=tp_ind_quota,
+        spouse_individual_irpf=sp_ind_quota,
+        individual_total_irpf=ind_total,
+        joint_total_irpf=joint_total,
+        recommended_mode=rec,
+        savings_eur=savings,
+        spouse_estimated_ss=eff_spouse_ss,
+        verdict_es=v_es,
+        verdict_en=v_en,
+    )
+
+
 def calculate_irpf_with_deductions(
     *,
     annual_gross: Decimal,
@@ -1193,6 +1588,7 @@ def calculate_irpf_with_deductions(
     dependents_count: int = 0,
     flexible_exempt_total: Decimal = Decimal("0.00"),
     pension_deduction: Decimal = Decimal("0.00"),
+    remaining_pension_margin: Decimal = Decimal("0.00"),
     deductions: TaxDeductionsInput | None = None,
 ) -> DeductionCalculationBreakdown:
     """Compute exact Spanish IRPF liability before & after all LIRPF + regional deductions."""
@@ -1258,6 +1654,15 @@ def calculate_irpf_with_deductions(
                 "Régimen Especial Ley Beckham (Art. 93 LIRPF): tributa al tipo fijo del 24% "
                 "sin aplicación de mínimos personales ni deducciones del régimen general."
             )
+        beckham_slices, beckham_marg, beckham_eff, beckham_next1000 = (
+            compute_irpf_brackets_breakdown(
+                liquidable_base=annual_gross,
+                autonomous_region=autonomous_region,
+                is_beckham_regime=True,
+                final_irpf_liability=beckham_quota,
+                taxable_gross=annual_gross,
+            )
+        )
         return DeductionCalculationBreakdown(
             baseline_irpf_liability=beckham_quota,
             final_irpf_liability=beckham_quota,
@@ -1280,6 +1685,10 @@ def calculate_irpf_with_deductions(
             is_beckham_regime=True,
             is_foral_region=is_foral,
             warnings=warnings,
+            brackets_breakdown=beckham_slices,
+            marginal_rate_pct=beckham_marg,
+            effective_rate_pct=beckham_eff,
+            next_1000_eur_net_gain=beckham_next1000,
         )
 
     taxable_gross = max(_ZERO, annual_gross - flexible_exempt_total)
@@ -1889,6 +2298,23 @@ def calculate_irpf_with_deductions(
     # Final IRPF liability after negative tax credits (CAN be negative -> AEAT pays taxpayer!)
     final_liability = _q(net_quota_before_negative - neg_ded)
     total_tax_savings = _q(max(_ZERO, baseline_liability - final_liability))
+    slices, marg_rate, eff_rate, next_1000 = compute_irpf_brackets_breakdown(
+        liquidable_base=liquidable_base,
+        autonomous_region=autonomous_region,
+        is_beckham_regime=False,
+        final_irpf_liability=final_liability,
+        taxable_gross=taxable_gross,
+    )
+    tips = build_optimization_tips(
+        is_beckham_regime=False,
+        taxable_gross=taxable_gross,
+        flexible_exempt_total=flexible_exempt_total,
+        marginal_rate_pct=marg_rate,
+        net_quota_before_negative=net_quota_before_negative,
+        remaining_pension_margin=remaining_pension_margin,
+        inp=inp,
+        regional_status=regional_status_list,
+    )
 
     return DeductionCalculationBreakdown(
         baseline_irpf_liability=baseline_liability,
@@ -1914,4 +2340,9 @@ def calculate_irpf_with_deductions(
         warnings=warnings,
         applied_items=applied,
         regional_items_status=regional_status_list,
+        brackets_breakdown=slices,
+        marginal_rate_pct=marg_rate,
+        effective_rate_pct=eff_rate,
+        next_1000_eur_net_gain=next_1000,
+        optimization_tips=tips,
     )
