@@ -298,12 +298,23 @@ function bindDropzone(zoneId, inputId, labelId, onFiles) {
 // On-demand Google Drive Picker loader (scope drive.file only)
 function loadScript(src) {
   return new Promise((resolve, reject) => {
-    if (document.querySelector(`script[src="${src}"]`)) return resolve();
+    const existing = document.querySelector(`script[src="${src}"]`);
+    if (existing) {
+      if (existing.dataset.loaded === "1") return resolve();
+      existing.remove();
+    }
     const s = document.createElement("script");
     s.src = src;
     s.async = true;
-    s.onload = resolve;
-    s.onerror = () => reject(new Error("No se pudo cargar Google Picker."));
+    s.defer = true;
+    s.onload = () => {
+      s.dataset.loaded = "1";
+      resolve();
+    };
+    s.onerror = () => {
+      s.remove();
+      reject(new Error("No se pudo cargar Google Picker (comprueba bloqueadores de anuncios)."));
+    };
     document.head.appendChild(s);
   });
 }
@@ -314,7 +325,17 @@ async function openGoogleDrivePicker(es) {
       loadScript("https://apis.google.com/js/api.js"),
       loadScript("https://accounts.google.com/gsi/client"),
     ]);
-    await new Promise((res) => window.gapi.load("picker", res));
+    if (!window.gapi || typeof window.gapi.load !== "function") {
+      throw new Error(
+        es
+          ? "No se pudo inicializar Google API (revisa si tienes un bloqueador activo)."
+          : "Could not initialize Google API (check ad/tracker blockers)."
+      );
+    }
+    await new Promise((res, rej) =>
+      window.gapi.load("picker", { callback: res, onerror: () => rej(new Error("Error cargando Google Picker.")) })
+    );
+    const appId = (state.providers.google_client_id || "").split("-")[0];
     const tokenClient = window.google.accounts.oauth2.initTokenClient({
       client_id: state.providers.google_client_id,
       scope: "https://www.googleapis.com/auth/drive.file",
@@ -325,6 +346,7 @@ async function openGoogleDrivePicker(es) {
         view.setMimeTypes("application/pdf");
         const picker = new window.google.picker.PickerBuilder()
           .enableFeature(window.google.picker.Feature.MULTISELECT_ENABLED)
+          .setAppId(appId)
           .setOAuthToken(oauthToken)
           .setDeveloperKey(state.providers.google_api_key)
           .addView(view)
