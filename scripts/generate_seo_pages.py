@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.engine import compare_new_job_offer  # noqa: E402
 from src.holidays import CANONICAL_REGIONS, build_calendar_summary  # noqa: E402
+from src.pensions import PensionReadSchema, compute_pension_tax_summary  # noqa: E402
 
 LANDING = ROOT / "landing"
 TODAY_ISO = "2026-12-08"
@@ -560,6 +561,159 @@ def generate_pillar_pages() -> list[tuple[str, list[tuple[str, str]]]]:
         encoding="utf-8",
     )
     out.append((u_b_en, hrefs))
+
+    # 3. Plan de Pensiones Desgravación IRPF (December peak!)
+    from datetime import date as _date
+    from uuid import uuid4 as _uuid4
+
+    pen_rows = ""
+    for gross in (25000, 35000, 50000, 75000):
+        g_dec = Decimal(str(gross))
+        ss_dec = min(g_dec, Decimal("58914.00")) * Decimal("0.0645")
+        contrib = [
+            PensionReadSchema(
+                id=_uuid4(),
+                user_id=_uuid4(),
+                fiscal_year=2026,
+                contribution_date=_date(2026, 12, 1),
+                plan_type="individual",
+                amount=Decimal("1500.00"),
+                provider_name="Ref",
+                notes="",
+            )
+        ]
+        s_mad = compute_pension_tax_summary(
+            fiscal_year=2026,
+            contributions=contrib,
+            projected_annual_gross=g_dec,
+            projected_annual_ss=ss_dec,
+            autonomous_region="Madrid",
+        )
+        s_cat = compute_pension_tax_summary(
+            fiscal_year=2026,
+            contributions=contrib,
+            projected_annual_gross=g_dec,
+            projected_annual_ss=ss_dec,
+            autonomous_region="Cataluña",
+        )
+        pen_rows += (
+            f"<tr><td><strong>{gross:,} €</strong></td><td>1.500,00 €</td>"
+            f"<td><span class='b-ok'>{s_mad.estimated_tax_savings_eur} €</span></td>"
+            f"<td><span class='b-ok'>{s_cat.estimated_tax_savings_eur} €</span></td></tr>"
+        ).replace(",", ".")
+
+    p4 = LANDING / "plan-pensiones-desgravacion"
+    p4.mkdir(parents=True, exist_ok=True)
+    u4 = "https://fiscaltracker.es/plan-pensiones-desgravacion/"
+    b4 = f"""
+    <div class="top"><a href="../">← Volver a FiscalTracker</a><a href="https://app.fiscaltracker.es/?demo=1">🏦 Simular Plan de Pensiones</a></div>
+    <div class="card">
+      <h1>Desgravación Plan de Pensiones en el IRPF (Límites 1.500 € y 10.000 €)</h1>
+      <p class="lead">Antes del <strong>31 de diciembre</strong>, aportar a tu plan de pensiones individual o de empleo reduce directamente tu base imponible del IRPF (Arts. 51–52 LIRPF). Calcula cuánto te ahorras en la próxima Renta según tu salario y Comunidad Autónoma.</p>
+      <div class="kpis">
+        <div class="kpi"><span>Tope Plan Individual</span><strong>1.500 €/año</strong></div>
+        <div class="kpi"><span>Tope Plan de Empleo</span><strong>+8.500 €/año</strong></div>
+        <div class="kpi"><span>Límite conjunto máximo</span><strong>10.000 €/año</strong></div>
+        <div class="kpi"><span>Tope porcentual</span><strong>30% rend. netos</strong></div>
+      </div>
+      <div class="actions">
+        <a class="btn btn-primary" href="https://app.fiscaltracker.es/?demo=1">🏦 Calcular mi ahorro IRPF en 1 clic →</a>
+        <a class="btn btn-secondary" href="../dos-pagadores-irpf/">⚠️ Guía Dos Pagadores IRPF</a>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Ahorro Fiscal Real al Aportar 1.500 € (Tope Individual)</h2>
+      <div class="table-wrap"><table><thead><tr><th>Salario Bruto Anual</th><th>Aportación Individual</th><th>Ahorro IRPF Madrid</th><th>Ahorro IRPF Cataluña</th></tr></thead><tbody>{pen_rows}</tbody></table></div>
+      <div class="note">📌 <strong>Importante:</strong> con <strong>Ley Beckham (Art. 93)</strong> las aportaciones a planes de pensiones NO desgravan. Además, en FiscalTracker puedes subir tu extracto bancario en <strong>CSV drag &amp; drop</strong> y ver al instante cuánto margen te queda antes de fin de año.</div>
+    </div>
+    <div class="card">
+      <h2>Preguntas frecuentes sobre planes de pensiones e IRPF</h2>
+      <details open><summary>¿Cuál es el último día para aportar y desgravar en la Renta del año?</summary><p>El 31 de diciembre del ejercicio fiscal en curso (conviene ordenar la transferencia antes del 28–29 de diciembre para que quede valorada dentro del año).</p></details>
+      <details><summary>¿Si mi empresa aporta a un plan de empleo puedo aportar más de 1.500 €?</summary><p>Sí: además del límite general de 1.500 € en planes individuales, las contribuciones empresariales (y aportaciones del trabajador al mismo plan de empleo según coeficiente legal) permiten incrementar la reducción hasta 8.500 € adicionales (10.000 € totales).</p></details>
+    </div>
+    """
+    (p4 / "index.html").write_text(
+        _render_shell(
+            lang="es",
+            title="Desgravación Plan de Pensiones IRPF 2026 — Ahorro Fiscal con 1.500 € y 10.000 €",
+            description="Calcula cuánto te ahorras en la Declaración de la Renta al aportar 1.500 € a tu plan de pensiones individual o hasta 10.000 € con plan de empleo según tu tramo IRPF autonómico.",
+            canonical=u4,
+            body=b4,
+            json_ld={
+                "@context": "https://schema.org",
+                "@type": "FAQPage",
+                "mainEntity": [
+                    {
+                        "@type": "Question",
+                        "name": "¿Cuánto desgrava un plan de pensiones individual en España?",
+                        "acceptedAnswer": {
+                            "@type": "Answer",
+                            "text": "El límite general de aportación deducible a planes de pensiones individuales es de 1.500 € anuales (o el 30 % de los rendimientos netos del trabajo y actividades económicas), con un ahorro en IRPF equivalente a tu tipo marginal estatal + autonómico.",
+                        },
+                    }
+                ],
+            },
+        ),
+        encoding="utf-8",
+    )
+    out.append((u4, []))
+
+    # 4. Auditor de Guardias y Horas Extra IT
+    p5 = LANDING / "auditor-guardias-horas-extra"
+    p5.mkdir(parents=True, exist_ok=True)
+    u5 = "https://fiscaltracker.es/auditor-guardias-horas-extra/"
+    b5 = """
+    <div class="top"><a href="../">← Volver a FiscalTracker</a><a href="https://app.fiscaltracker.es/?demo=1">⏱️ Probar Auditor de Guardias</a></div>
+    <div class="card">
+      <h1>Auditor de Guardias IT y Horas Extra: Controla tus Pluses frente a la Nómina</h1>
+      <p class="lead">¿Haces guardias localizadas 24×7 o intervenciones de madrugada y nunca cuadra lo que aparece en tu nómina? Audita tus turnos día a día teniendo en cuenta los <strong>festivos oficiales BOE de tu CCAA</strong> y genera un borrador de reclamación a RRHH en 1 clic.</p>
+      <div class="kpis">
+        <div class="kpi"><span>Partición nocturna</span><strong>Medianoche exacta</strong></div>
+        <div class="kpi"><span>Tarifa flexible</span><strong>€/hora o €/día</strong></div>
+        <div class="kpi"><span>Festivos automáticos</span><strong>19 CCAA + 2 locales</strong></div>
+        <div class="kpi"><span>Importación rápida</span><strong>Calendario .ics</strong></div>
+      </div>
+      <div class="actions">
+        <a class="btn btn-primary" href="https://app.fiscaltracker.es/?demo=1">⏱️ Ver ejemplo real de discrepancia en Demo →</a>
+        <a class="btn btn-secondary" href="../calendario-laboral-2027/">📅 Consultar Festivos 2027 por CCAA</a>
+      </div>
+    </div>
+    <div class="card">
+      <h2>¿Por qué suelen aparecer descuadres al cobrar guardias en nómina?</h2>
+      <p>Muchos equipos de nóminas prorratean mal los cambios de día a las 00:00 (por ejemplo, una guardia que empieza el viernes a las 18:00 y termina el lunes a las 08:00), olvidan aplicar tarifa de <strong>festivo autonómico o local</strong>, o abonan las intervenciones de madrugada al multiplicador ordinario en lugar del festivo.</p>
+      <div class="note">✅ <strong>Cómo lo resuelve FiscalTracker:</strong> importa tu calendario <code>.ics</code> (PagerDuty, Opsgenie, Google Calendar o Outlook) o añade una semana completa de 7 días en 1 clic. El motor parte cada tramo a medianoche, aplica automáticamente los festivos de tu CCAA y tus 2 festivos locales, y concilia el devengo teórico frente a lo pagado en nómina.</div>
+    </div>
+    <div class="card">
+      <h2>Preguntas frecuentes sobre guardias y horas extra</h2>
+      <details open><summary>¿Soporta tanto pago por hora de disponibilidad como tarifa fija diaria?</summary><p>Sí. Puedes configurar tu convenio tanto en modo horario (€/h diferenciando L-V, sábado, domingo/festivo y 25-Dic/1-Ene) como en importe fijo por día, además de multiplicadores distintos para horas extra en L-V, sábado y festivo.</p></details>
+      <details><summary>¿Tiene en cuenta si mi empresa paga las guardias a mes vencido (M+1)?</summary><p>Sí. Puedes activar el desfase de pago en nómina (mismo mes o mes siguiente M+1) para que la conciliación cruce los turnos del mes con la nómina correcta.</p></details>
+    </div>
+    """
+    (p5 / "index.html").write_text(
+        _render_shell(
+            lang="es",
+            title="Auditor de Guardias IT y Horas Extra España — Conciliación Nómina y .ics",
+            description="Calcula exactamente tus guardias localizadas 24x7 y horas extra con partición a medianoche, festivos BOE de tu CCAA, importación .ics y borrador automático de reclamación a RRHH.",
+            canonical=u5,
+            body=b5,
+            json_ld={
+                "@context": "https://schema.org",
+                "@type": "FAQPage",
+                "mainEntity": [
+                    {
+                        "@type": "Question",
+                        "name": "¿Cómo controlar si me están pagando bien las guardias en nómina?",
+                        "acceptedAnswer": {
+                            "@type": "Answer",
+                            "text": "Registrando tus turnos o importando tu calendario .ics en FiscalTracker, configurando las tarifas de tu convenio y conciliando automáticamente el importe teórico (con festivos autonómicos y locales) frente al concepto abonado en tu nómina PDF.",
+                        },
+                    }
+                ],
+            },
+        ),
+        encoding="utf-8",
+    )
+    out.append((u5, []))
     return out
 
 
