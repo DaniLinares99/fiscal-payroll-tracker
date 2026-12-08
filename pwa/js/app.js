@@ -795,7 +795,7 @@ function renderDashboardView(es) {
             <div class="detail-item"><span>${es ? "Bruto simulado" : "Simulated Gross"}</span><strong class="sensitive">${eur(state.simResult.simulated_annual_gross)}</strong></div>
             <div class="detail-item"><span>${es ? "Cuota IRPF anual" : "Annual IRPF"}</span><strong class="sensitive">${eur(state.simResult.simulated_irpf_liability)}</strong></div>
             <div class="detail-item"><span>${es ? "Renta estimada" : "Renta Delta"}</span><strong class="sensitive">${eur(state.simResult.simulated_renta_delta)}</strong></div>
-            <div class="detail-item"><span>${es ? "Delta Neto Anual" : "Annual Net Delta"}</span><strong class="sensitive">${eur(state.simResult.delta_annual_net)}</strong></div>
+            <div class="detail-item"><span>${es ? "Neto anual simulado" : "Simulated Annual Net"}</span><strong class="sensitive" style="color:var(--emerald-bright);">${eur(state.simResult.simulated_annual_net)}</strong></div>
           </div>
           <button id="copy-sim-btn" class="btn btn-secondary btn-xs" style="margin-top:0.35rem;">📋 ${es ? "Copiar resumen" : "Copy summary"}</button>
         ` : ""}
@@ -1533,7 +1533,7 @@ function renderApp() {
   if (copySimBtn && state.simResult) {
     copySimBtn.onclick = () =>
       copyText(
-        `FiscalTracker (${state.year}) — Bruto simulado: ${eur(state.simResult.simulated_annual_gross)} | IRPF anual: ${eur(state.simResult.simulated_irpf_liability)} | Delta neto anual: ${eur(state.simResult.delta_annual_net)}`,
+        `FiscalTracker (${state.year}) — Bruto simulado: ${eur(state.simResult.simulated_annual_gross)} | IRPF anual: ${eur(state.simResult.simulated_irpf_liability)} | Neto anual simulado: ${eur(state.simResult.simulated_annual_net)} | Renta estimada: ${eur(state.simResult.simulated_renta_delta)}`,
         es ? "Resumen de simulación copiado." : "Simulation summary copied.",
       );
   }
