@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FiscalTracker — Spain Payroll Analyzer, IRPF &amp; Beckham Law Tax Calculator</title>
-  <meta name="description" content="Analyze Spanish payslip PDFs in seconds, track IRPF tax withholdings across all 18 Spanish regions or Beckham Law (24% flat rate), detect Art. 96 two-payer surprises, and stay GDPR-safe with PostgreSQL RLS." />
-  <meta name="keywords" content="Spain payroll calculator, Spanish payslip PDF analyzer, Spain IRPF calculator 2026, Beckham Law 24% calculator, Spain two payers tax alert Art 96, Modelo 145 withholding Spain" />
+  <meta name="description" content="Analyze Spanish payslip PDFs or import from Google Drive, track IRPF across all 19 Spanish regions or Beckham Law (24% flat), audit on-call shifts, check Spain 2027 public holidays, and stay GDPR-safe with PostgreSQL RLS." />
+  <meta name="keywords" content="Spain payroll calculator, Spanish payslip PDF analyzer, Spain IRPF calculator 2026 2027, Beckham Law 24% calculator, Spain two payers tax alert Art 96, Spain public holidays 2027, Modelo 145 withholding Spain" />
   <meta name="author" content="Daniel Linares" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://fiscaltracker.es/en/" />
@@ -19,7 +19,7 @@
   <meta property="og:locale:alternate" content="es_ES" />
   <meta property="og:site_name" content="FiscalTracker" />
   <meta property="og:title" content="FiscalTracker — Spanish Payroll Analytics, IRPF &amp; Beckham Law" />
-  <meta property="og:description" content="Upload Spanish payroll PDFs, forecast your annual Renta across 18 regions or Beckham Law (24%), catch two-payer Art. 96 tax gaps early, and explore the 1-click interactive demo." />
+  <meta property="og:description" content="Upload Spanish payroll PDFs, forecast your annual Renta across 19 regions or Beckham Law (24%), catch two-payer Art. 96 tax gaps early, and explore the 1-click interactive demo." />
   <meta property="og:url" content="https://fiscaltracker.es/en/" />
   <meta property="og:image" content="https://fiscaltracker.es/og-preview.jpg" />
   <meta property="og:image:width" content="1376" />
@@ -28,7 +28,7 @@
 
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="FiscalTracker — Spain Payroll &amp; IRPF Tax Tracker" />
-  <meta name="twitter:description" content="Instant Spanish payslip PDF parsing, 18 regional IRPF scales, Beckham Law 24%, two-payer alerts, and GDPR-by-design PostgreSQL RLS." />
+  <meta name="twitter:description" content="Instant Spanish payslip PDF parsing, 19 regional IRPF scales, Beckham Law 24%, two-payer alerts, 2027 holidays, and GDPR-by-design PostgreSQL RLS." />
   <meta name="twitter:image" content="https://fiscaltracker.es/og-preview.jpg" />
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230B1120'/%3E%3Cpath d='M16 5L7 9v6.5C7 21.8 10.8 27 16 28.5 21.2 27 25 21.8 25 15.5V9l-9-4z' stroke='%2310B981' stroke-width='2.2' fill='none'/%3E%3Cpath d='M11.5 18l3-3 2.5 2.2 3.8-4.4' stroke='%2334D399' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
@@ -235,7 +235,10 @@
         </div>
 
         <div class="hero-frame">
-          <img src="../og-preview.jpg" alt="FiscalTracker FinTech dashboard for Spanish payroll and IRPF tax analytics" width="1376" height="768" />
+          <picture>
+            <source srcset="../hero-preview.webp" type="image/webp" />
+            <img src="../og-preview.jpg" alt="FiscalTracker FinTech dashboard for Spanish payroll and IRPF tax analytics" width="1376" height="768" fetchpriority="high" />
+          </picture>
           <div class="hero-bar">
             <span>● Google Login · Magic Link · Passkeys</span>
             <span>● 19 Regions + Beckham Law</span>
@@ -363,6 +366,8 @@
       <div>© 2026 FiscalTracker · Spanish Payroll &amp; IRPF Analytics SaaS.</div>
       <div class="footer-links">
         <a href="https://app.fiscaltracker.es/?lang=en" rel="noopener">Web App</a>
+        <a href="./beckham-law-spain/">Beckham Law 24%</a>
+        <a href="../calendario-laboral-2027/">Spain 2027 Holidays</a>
         <a href="./privacy.html">Privacy (GDPR)</a>
         <a href="mailto:soporte@fiscaltracker.es">Support</a>
         <a href="../" lang="es">Español</a>
