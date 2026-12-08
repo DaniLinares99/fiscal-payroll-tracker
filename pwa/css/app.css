@@ -302,8 +302,8 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
   }
   .bottom-nav button {
     background: transparent; border: none; color: var(--muted);
-    font-size: 0.62rem; font-weight: 700; display: flex; flex-direction: column;
-    align-items: center; gap: 0.15rem; padding: 0.3rem 0.08rem; border-radius: 8px; cursor: pointer;
+    font-size: 0.58rem; font-weight: 700; display: flex; flex-direction: column;
+    align-items: center; gap: 0.12rem; padding: 0.28rem 0.05rem; border-radius: 8px; cursor: pointer;
     min-width: 0;
   }
   .bottom-nav button span:last-child {
@@ -380,3 +380,59 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
 .tour-dots { display: flex; gap: 0.4rem; margin: 0.75rem 0; }
 .tour-dot { height: 5px; flex: 1; border-radius: 999px; background: rgba(148, 163, 184, 0.22); }
 .tour-dot.active { background: var(--emerald); }
+
+/* Renta y Ayudas (Tax Reliefs & Deductions) */
+.ded-section {
+  background: var(--surface-glass);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 1rem 1.2rem;
+  margin-bottom: 0.9rem;
+}
+.ded-section summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-weight: 700;
+  font-size: 0.98rem;
+}
+.ded-section summary::-webkit-details-marker { display: none; }
+.ded-section summary::after {
+  content: "▾";
+  color: var(--emerald-bright);
+  font-size: 0.95rem;
+  transition: transform 0.15s ease;
+}
+.ded-section[open] summary::after { transform: rotate(180deg); }
+.ded-section-body { margin-top: 1rem; display: grid; gap: 0.85rem; }
+.ded-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 0.75rem 0.95rem;
+}
+.ded-hint { font-size: 0.74rem; color: var(--muted); margin-top: 0.2rem; display: block; line-height: 1.35; }
+.ded-rule-card {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0.85rem 0.95rem;
+  display: grid;
+  gap: 0.45rem;
+}
+.ded-rule-card.ineligible { opacity: 0.75; border-color: rgba(245, 158, 11, 0.35); }
+.ded-cascade-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.86rem;
+}
+.ded-cascade-row.highlight {
+  font-weight: 700;
+  color: var(--emerald-bright);
+  border-bottom-color: var(--border-accent);
+}

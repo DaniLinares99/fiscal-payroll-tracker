@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
+from src.deductions import TaxDeductionsInput, calculate_irpf_with_deductions
 from src.models import FiscalSummary, PayrollRead, RetentionStatus, WhatIfSimulationResult
 
 _TWO_PLACES = Decimal("0.01")
@@ -306,6 +308,7 @@ def estimate_annual_irpf_liability(
     dependents_count: int = 0,
     flexible_exempt_total: Decimal = Decimal("0.00"),
     pension_deduction: Decimal = Decimal("0.00"),
+    tax_deductions: TaxDeductionsInput | None = None,
 ) -> Decimal:
     """Estimate total annual Spanish IRPF liability (General LIRPF or Art. 93 Beckham Law).
 
@@ -322,6 +325,18 @@ def estimate_annual_irpf_liability(
     """
     if annual_gross <= Decimal("0.00"):
         return Decimal("0.00")
+
+    if tax_deductions is not None and tax_deductions.has_any_active_input():
+        return calculate_irpf_with_deductions(
+            annual_gross=annual_gross,
+            annual_ss=annual_ss,
+            autonomous_region=autonomous_region,
+            is_beckham_regime=is_beckham_regime,
+            dependents_count=dependents_count,
+            flexible_exempt_total=flexible_exempt_total,
+            pension_deduction=pension_deduction,
+            deductions=tax_deductions,
+        ).final_irpf_liability
 
     if is_beckham_regime:
         lower_slice = min(annual_gross, BECKHAM_THRESHOLD)
@@ -420,6 +435,7 @@ def compute_fiscal_summary(
     is_beckham_regime: bool = False,
     dependents_count: int = 0,
     pension_deduction: Decimal = Decimal("0.00"),
+    tax_deductions: TaxDeductionsInput | None = None,
 ) -> FiscalSummary:
     """Compute YTD fiscal totals, effective IRPF rate, and end-of-year Renta projection."""
     year_payrolls = [p for p in payrolls if p.year == year]
@@ -550,17 +566,34 @@ def compute_fiscal_summary(
         else total_flexible_exempt
     )
 
-    estimated_liability = estimate_annual_irpf_liability(
-        annual_gross=projected_annual_gross,
-        annual_ss=projected_annual_ss,
-        autonomous_region=autonomous_region,
-        is_beckham_regime=is_beckham_regime,
-        dependents_count=dependents_count,
-        flexible_exempt_total=projected_flexible_exempt,
-        pension_deduction=pension_deduction,
-    )
+    deductions_savings_eur = Decimal("0.00")
+    deductions_breakdown_dict: dict[str, Any] | None = None
+    if tax_deductions is not None and tax_deductions.has_any_active_input():
+        breakdown = calculate_irpf_with_deductions(
+            annual_gross=projected_annual_gross,
+            annual_ss=projected_annual_ss,
+            autonomous_region=autonomous_region,
+            is_beckham_regime=is_beckham_regime,
+            dependents_count=dependents_count,
+            flexible_exempt_total=projected_flexible_exempt,
+            pension_deduction=pension_deduction,
+            deductions=tax_deductions,
+        )
+        estimated_liability = breakdown.final_irpf_liability
+        deductions_savings_eur = breakdown.total_tax_savings_eur
+        deductions_breakdown_dict = breakdown.model_dump(mode="json")
+    else:
+        estimated_liability = estimate_annual_irpf_liability(
+            annual_gross=projected_annual_gross,
+            annual_ss=projected_annual_ss,
+            autonomous_region=autonomous_region,
+            is_beckham_regime=is_beckham_regime,
+            dependents_count=dependents_count,
+            flexible_exempt_total=projected_flexible_exempt,
+            pension_deduction=pension_deduction,
+        )
     projected_rate_needed = (
-        _quantize((estimated_liability / projected_annual_gross) * _HUNDRED)
+        max(Decimal("0.00"), _quantize((estimated_liability / projected_annual_gross) * _HUNDRED))
         if projected_annual_gross > Decimal("0.00")
         else Decimal("0.00")
     )
@@ -641,6 +674,8 @@ def compute_fiscal_summary(
         renta_filing_required=renta_filing_required,
         multi_payer_alert=multi_payer_alert,
         recommended_remaining_irpf_rate=recommended_remaining_rate,
+        deductions_savings_eur=deductions_savings_eur,
+        deductions_breakdown=deductions_breakdown_dict,
     )
 
 

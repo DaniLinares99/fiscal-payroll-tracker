@@ -40,6 +40,7 @@ from src.api.deps import (
     get_admin_context,
     get_admin_repo,
     get_auth_context,
+    get_deductions_repo,
     get_feature_gate,
     get_holiday_repo,
     get_oncall_repo,
@@ -53,7 +54,13 @@ from src.database import (
     AdminRepository,
     DuplicateRecordError,
     PayrollRepository,
+    TaxDeductionsRepository,
     UserRepository,
+)
+from src.deductions import (
+    TaxDeductionsInput,
+    calculate_irpf_with_deductions,
+    get_deductions_catalog,
 )
 from src.engine import (
     compare_new_job_offer,
@@ -174,6 +181,12 @@ class OfferCompareRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class DemoDeductionsPreviewRequest(BaseModel):
+    year: int = Field(default=2026, ge=2020, le=2100)
+    region: str = Field(default="Madrid", max_length=64)
+    deductions: TaxDeductionsInput = Field(default_factory=TaxDeductionsInput)
 
 
 def _set_session_cookie(response: Response, token: str) -> None:
@@ -976,10 +989,23 @@ def create_app() -> FastAPI:
             autonomous_region=profile.autonomous_region,
             pension_deduction=pension_summary.deductible_amount,
         )
+        demo_ded_input = TaxDeductionsInput()
+        demo_ded_breakdown = calculate_irpf_with_deductions(
+            annual_gross=summary.projected_annual_gross,
+            annual_ss=summary.projected_annual_ss,
+            autonomous_region=profile.autonomous_region,
+            is_beckham_regime=profile.is_beckham_regime,
+            dependents_count=profile.dependents_count,
+            pension_deduction=pension_summary.deductible_amount,
+            deductions=demo_ded_input,
+        )
         return {
             "user": profile.model_dump(mode="json"),
             "payrolls": [p.model_dump(mode="json") for p in payrolls],
             "summary": summary.model_dump(mode="json"),
+            "deductions": demo_ded_input.model_dump(mode="json"),
+            "deductions_breakdown": demo_ded_breakdown.model_dump(mode="json"),
+            "deductions_catalog": get_deductions_catalog(profile.autonomous_region),
             "pension_summary": {
                 "fiscal_year": pension_summary.fiscal_year,
                 "individual_contributed": str(pension_summary.individual_contributed),
@@ -1039,6 +1065,37 @@ def create_app() -> FastAPI:
             custom_irpf_rate_pct=payload.custom_irpf_rate_pct,
         )
         return {"simulation": res.model_dump(mode="json")}
+
+    @app.post("/api/v1/demo/deductions/preview")
+    def demo_deductions_preview(payload: DemoDeductionsPreviewRequest) -> dict[str, Any]:
+        demo_data = demo_sandbox(year=payload.year)
+        payrolls = [PayrollRead.model_validate(p) for p in demo_data["payrolls"]]
+        pension_ded = Decimal(str(demo_data["pension_summary"]["deductible_amount"]))
+        summary = compute_fiscal_summary(
+            payrolls,
+            year=payload.year,
+            annual_payments=12,
+            autonomous_region=payload.region,
+            is_beckham_regime=False,
+            dependents_count=0,
+            pension_deduction=pension_ded,
+            tax_deductions=payload.deductions,
+        )
+        breakdown = calculate_irpf_with_deductions(
+            annual_gross=summary.projected_annual_gross,
+            annual_ss=summary.projected_annual_ss,
+            autonomous_region=payload.region,
+            is_beckham_regime=False,
+            dependents_count=0,
+            pension_deduction=pension_ded,
+            deductions=payload.deductions,
+        )
+        return {
+            "deductions": payload.deductions.model_dump(mode="json"),
+            "breakdown": breakdown.model_dump(mode="json"),
+            "catalog": get_deductions_catalog(payload.region),
+            "summary": summary.model_dump(mode="json"),
+        }
 
     @app.get("/api/v1/demo/holidays")
     def demo_holidays(
@@ -1247,9 +1304,15 @@ def create_app() -> FastAPI:
         year: int,
         payroll_repo: PayrollRepository,
         pension_repo: PensionRepository,
-    ) -> tuple[Any, list[PayrollRead], list[PensionReadSchema], Any]:
+        deductions_repo: TaxDeductionsRepository | None = None,
+    ) -> tuple[Any, list[PayrollRead], list[PensionReadSchema], Any, TaxDeductionsInput]:
         payrolls = payroll_repo.list_for_user(ctx.user.user_id, year=year)
         pensions = pension_repo.list_for_user(ctx.user.user_id, fiscal_year=year)
+        tax_deductions = (
+            deductions_repo.get_for_year(ctx.user.user_id, year)
+            if deductions_repo is not None
+            else TaxDeductionsInput()
+        )
         pre_summary = compute_fiscal_summary(
             payrolls,
             year=year,
@@ -1275,8 +1338,9 @@ def create_app() -> FastAPI:
             is_beckham_regime=ctx.user.is_beckham_regime,
             dependents_count=ctx.user.dependents_count,
             pension_deduction=pen_summary.deductible_amount,
+            tax_deductions=tax_deductions,
         )
-        return summary, payrolls, pensions, pen_summary
+        return summary, payrolls, pensions, pen_summary, tax_deductions
 
     @app.get("/api/v1/fiscal/summary")
     def fiscal_summary(
@@ -1284,8 +1348,11 @@ def create_app() -> FastAPI:
         ctx: AuthContext = Depends(get_auth_context),
         payroll_repo: PayrollRepository = Depends(get_payroll_repo),
         pension_repo: PensionRepository = Depends(get_pension_repo),
+        deductions_repo: TaxDeductionsRepository = Depends(get_deductions_repo),
     ) -> dict[str, Any]:
-        summary, _, _, pen_summary = _build_year_summary(ctx, year, payroll_repo, pension_repo)
+        summary, _, _, pen_summary, _ = _build_year_summary(
+            ctx, year, payroll_repo, pension_repo, deductions_repo
+        )
         all_payrolls = payroll_repo.list_for_user(ctx.user.user_id)
         yearly: dict[int, dict[str, Decimal]] = {}
         for p in all_payrolls:
@@ -1322,8 +1389,11 @@ def create_app() -> FastAPI:
         ctx: AuthContext = Depends(get_auth_context),
         payroll_repo: PayrollRepository = Depends(get_payroll_repo),
         pension_repo: PensionRepository = Depends(get_pension_repo),
+        deductions_repo: TaxDeductionsRepository = Depends(get_deductions_repo),
     ) -> dict[str, Any]:
-        summary, _, _, _ = _build_year_summary(ctx, payload.year, payroll_repo, pension_repo)
+        summary, _, _, _, _ = _build_year_summary(
+            ctx, payload.year, payroll_repo, pension_repo, deductions_repo
+        )
         res = simulate_what_if_scenario(
             summary,
             salary_change_pct=payload.salary_change_pct,
@@ -1354,8 +1424,11 @@ def create_app() -> FastAPI:
         ctx: AuthContext = Depends(get_auth_context),
         payroll_repo: PayrollRepository = Depends(get_payroll_repo),
         pension_repo: PensionRepository = Depends(get_pension_repo),
+        deductions_repo: TaxDeductionsRepository = Depends(get_deductions_repo),
     ) -> Response:
-        summary, payrolls, _, _ = _build_year_summary(ctx, year, payroll_repo, pension_repo)
+        summary, payrolls, _, _, _ = _build_year_summary(
+            ctx, year, payroll_repo, pension_repo, deductions_repo
+        )
         pdf_bytes = generate_annual_fiscal_report_pdf(ctx.user, summary, payrolls)
         return Response(
             content=pdf_bytes,
@@ -1373,8 +1446,11 @@ def create_app() -> FastAPI:
         ctx: AuthContext = Depends(get_auth_context),
         payroll_repo: PayrollRepository = Depends(get_payroll_repo),
         pension_repo: PensionRepository = Depends(get_pension_repo),
+        deductions_repo: TaxDeductionsRepository = Depends(get_deductions_repo),
     ) -> Response:
-        summary, payrolls, pensions, _ = _build_year_summary(ctx, year, payroll_repo, pension_repo)
+        summary, payrolls, pensions, _, _ = _build_year_summary(
+            ctx, year, payroll_repo, pension_repo, deductions_repo
+        )
         xlsx_bytes = generate_annual_fiscal_report_xlsx(ctx.user, summary, payrolls, pensions)
         return Response(
             content=xlsx_bytes,
@@ -1393,6 +1469,7 @@ def create_app() -> FastAPI:
         pension_repo: PensionRepository = Depends(get_pension_repo),
         oncall_repo: OnCallRepository = Depends(get_oncall_repo),
         holiday_repo: LocalHolidayRepository = Depends(get_holiday_repo),
+        deductions_repo: TaxDeductionsRepository = Depends(get_deductions_repo),
     ) -> Response:
         payrolls = payroll_repo.list_for_user(ctx.user.user_id)
         pensions = pension_repo.list_for_user(ctx.user.user_id)
@@ -1400,11 +1477,13 @@ def create_app() -> FastAPI:
         shifts = oncall_repo.list_shifts(ctx.user.user_id)
         callouts = oncall_repo.list_callouts(ctx.user.user_id)
         local_holidays = holiday_repo.list_all(ctx.user.user_id)
+        tax_deductions_rows = deductions_repo.list_all(ctx.user.user_id)
         bundle = {
             "exported_at_utc": datetime.now(UTC).isoformat(),
             "profile": ctx.user.model_dump(mode="json"),
             "payrolls": [p.model_dump(mode="json") for p in payrolls],
             "pensions": [c.model_dump(mode="json") for c in pensions],
+            "tax_deductions": tax_deductions_rows,
             "local_holidays": [h.model_dump(mode="json") for h in local_holidays],
             "oncall": {
                 "config": oncall_cfg.model_dump(mode="json"),
@@ -1630,6 +1709,87 @@ def create_app() -> FastAPI:
                 "Content-Disposition": f'attachment; filename="calendario_laboral_{year}.ics"'
             },
         )
+
+    # ==========================================================================
+    # IRPF Tax Reliefs & Regional Deductions ("Ayudas para la Renta")
+    # ==========================================================================
+    @app.get("/api/v1/deductions/catalog")
+    def deductions_catalog(region: str = Query(default="Madrid", max_length=64)) -> dict[str, Any]:
+        return get_deductions_catalog(region)
+
+    @app.get("/api/v1/deductions")
+    def get_tax_deductions(
+        year: int = Query(default=2026, ge=2000, le=2100),
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+        deductions_repo: TaxDeductionsRepository = Depends(get_deductions_repo),
+    ) -> dict[str, Any]:
+        summary, payrolls, _, pen_summary, tax_ded = _build_year_summary(
+            ctx, year, payroll_repo, pension_repo, deductions_repo
+        )
+        total_flex = sum((p.flexible_exempt_amount for p in payrolls), Decimal("0.00"))
+        distinct_m = len({p.month for p in payrolls})
+        proj_flex = (
+            (total_flex / Decimal(distinct_m)) * Decimal("12")
+            if 0 < distinct_m < 12
+            else total_flex
+        )
+        breakdown = calculate_irpf_with_deductions(
+            annual_gross=summary.projected_annual_gross,
+            annual_ss=summary.projected_annual_ss,
+            autonomous_region=ctx.user.autonomous_region,
+            is_beckham_regime=ctx.user.is_beckham_regime,
+            dependents_count=ctx.user.dependents_count,
+            flexible_exempt_total=proj_flex,
+            pension_deduction=pen_summary.deductible_amount,
+            deductions=tax_ded,
+        )
+        return {
+            "year": year,
+            "deductions": tax_ded.model_dump(mode="json"),
+            "breakdown": breakdown.model_dump(mode="json"),
+            "catalog": get_deductions_catalog(ctx.user.autonomous_region),
+            "summary": summary.model_dump(mode="json"),
+        }
+
+    @app.put("/api/v1/deductions")
+    def save_tax_deductions(
+        payload: TaxDeductionsInput,
+        year: int = Query(default=2026, ge=2000, le=2100),
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+        deductions_repo: TaxDeductionsRepository = Depends(get_deductions_repo),
+    ) -> dict[str, Any]:
+        deductions_repo.upsert_for_year(ctx.user.user_id, year, payload)
+        summary, payrolls, _, pen_summary, tax_ded = _build_year_summary(
+            ctx, year, payroll_repo, pension_repo, deductions_repo
+        )
+        total_flex = sum((p.flexible_exempt_amount for p in payrolls), Decimal("0.00"))
+        distinct_m = len({p.month for p in payrolls})
+        proj_flex = (
+            (total_flex / Decimal(distinct_m)) * Decimal("12")
+            if 0 < distinct_m < 12
+            else total_flex
+        )
+        breakdown = calculate_irpf_with_deductions(
+            annual_gross=summary.projected_annual_gross,
+            annual_ss=summary.projected_annual_ss,
+            autonomous_region=ctx.user.autonomous_region,
+            is_beckham_regime=ctx.user.is_beckham_regime,
+            dependents_count=ctx.user.dependents_count,
+            flexible_exempt_total=proj_flex,
+            pension_deduction=pen_summary.deductible_amount,
+            deductions=tax_ded,
+        )
+        return {
+            "year": year,
+            "deductions": tax_ded.model_dump(mode="json"),
+            "breakdown": breakdown.model_dump(mode="json"),
+            "catalog": get_deductions_catalog(ctx.user.autonomous_region),
+            "summary": summary.model_dump(mode="json"),
+        }
 
     # ==========================================================================
     # Pension Contributions

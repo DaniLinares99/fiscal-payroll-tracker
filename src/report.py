@@ -217,6 +217,58 @@ def generate_annual_fiscal_report_pdf(
 
     pdf.ln(5)
 
+    if summary.deductions_breakdown and summary.deductions_breakdown.get("applied_items"):
+        bd = summary.deductions_breakdown
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.cell(
+            0,
+            8,
+            "  3B. Ayudas y Deducciones Renta Aplicadas",
+            fill=True,
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        pdf.ln(2)
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.cell(125, 6.5, "Cuota IRPF estimada sin ayudas", border="B")
+        pdf.set_font("Helvetica", "B", 9.5)
+        pdf.cell(
+            0,
+            6.5,
+            _safe_latin1(_fmt_eur(Decimal(str(bd.get("baseline_irpf_liability", "0.00"))))),
+            border="B",
+            align="R",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.cell(125, 6.5, "Ahorro fiscal total por ayudas y deducciones", border="B")
+        pdf.set_font("Helvetica", "B", 9.5)
+        pdf.cell(
+            0,
+            6.5,
+            _safe_latin1(_fmt_eur(summary.deductions_savings_eur)),
+            border="B",
+            align="R",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        pdf.set_font("Helvetica", "", 9)
+        for item in bd.get("applied_items", [])[:15]:
+            lbl = f"[{item.get('level', '')}] {item.get('label', '')}"[:65]
+            amt_str = _fmt_eur(Decimal(str(item.get("deducted_base_or_quota", "0.00"))))
+            pdf.cell(125, 6, _safe_latin1(lbl), border="B")
+            pdf.cell(
+                0,
+                6,
+                _safe_latin1(amt_str),
+                border="B",
+                align="R",
+                new_x=XPos.LMARGIN,
+                new_y=YPos.NEXT,
+            )
+        pdf.ln(4)
+
     # Section 4: Monthly Payroll Detail Table
     pdf.set_font("Helvetica", "B", 12)
     pdf.cell(
@@ -361,6 +413,28 @@ def generate_annual_fiscal_report_xlsx(
                 c.notes,
             ]
         )
+
+    if summary.deductions_breakdown and summary.deductions_breakdown.get("applied_items"):
+        ws_ded = wb.create_sheet("Deducciones_Renta")
+        ws_ded.append(
+            ["Nivel LIRPF", "Concepto / Ayuda", "Referencia Legal", "Base o Cuota Deducida (€)"]
+        )
+        for cell in ws_ded[1]:
+            cell.font = header_font
+            cell.fill = header_fill
+        for item in summary.deductions_breakdown.get("applied_items", []):
+            ws_ded.append(
+                [
+                    str(item.get("level", "")),
+                    str(item.get("label", "")),
+                    str(item.get("legal_ref", "")),
+                    float(Decimal(str(item.get("deducted_base_or_quota", "0.00")))),
+                ]
+            )
+        ws_ded.column_dimensions["A"].width = 24
+        ws_ded.column_dimensions["B"].width = 48
+        ws_ded.column_dimensions["C"].width = 26
+        ws_ded.column_dimensions["D"].width = 24
 
     buf = io.BytesIO()
     wb.save(buf)

@@ -15,6 +15,7 @@ from src.database import (
     DatabaseLoginRateLimiter,
     DatabaseManager,
     PayrollRepository,
+    TaxDeductionsRepository,
     UserRepository,
 )
 from src.holidays import LocalHolidayRepository
@@ -63,6 +64,10 @@ def get_holiday_repo() -> LocalHolidayRepository:
     return LocalHolidayRepository(get_db_manager())
 
 
+def get_deductions_repo() -> TaxDeductionsRepository:
+    return TaxDeductionsRepository(get_db_manager())
+
+
 def get_feature_gate() -> FeatureGate:
     return FeatureGate(get_db_manager(), settings=get_settings())
 
@@ -79,10 +84,11 @@ def get_auth_context(
     authorization: str | None = Header(default=None),
     user_repo: UserRepository = Depends(get_user_repo),
 ) -> AuthContext:
-    """Authenticate request via HttpOnly cookie first, falling back to Bearer token."""
-    token = ft_session
-    if not token and authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
+    """Authenticate request via explicit Bearer header if sent, else HttpOnly session cookie."""
+    bearer_token: str | None = None
+    if authorization and authorization.lower().startswith("bearer "):
+        bearer_token = authorization[7:].strip()
+    token = bearer_token or ft_session
 
     if not token:
         raise HTTPException(

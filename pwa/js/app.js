@@ -50,6 +50,10 @@ const state = {
   calendarLocal: [],
   calendarYear: new Date().getFullYear(),
   demoCalendarRegion: "Madrid",
+  deductions: null,
+  deductionsBreakdown: null,
+  deductionsCatalog: null,
+  demoDeductionsRegion: "Madrid",
   yearlyHistory: [],
   adminData: null,
   adminSearch: "",
@@ -248,9 +252,13 @@ async function loadWorkspace() {
     state.yearlyHistory = d.yearly_history || [];
     state.oncallConfig = d.oncall_config || null;
     state.oncallAudit = d.oncall_audit;
+    state.deductions = d.deductions || null;
+    state.deductionsBreakdown = d.deductions_breakdown || null;
+    state.deductionsCatalog = d.deductions_catalog || null;
+    state.demoDeductionsRegion = (d.deductions_catalog && d.deductions_catalog.region) || "Madrid";
     return;
   }
-  const [me, sum, pays, pens, ocCfg, ocSh, ocAud] = await Promise.all([
+  const [me, sum, pays, pens, ocCfg, ocSh, ocAud, dedRes] = await Promise.all([
     api("/api/v1/auth/me"),
     api(`/api/v1/fiscal/summary?year=${state.year}`),
     api(`/api/v1/payrolls?year=${state.year}`),
@@ -258,6 +266,7 @@ async function loadWorkspace() {
     api("/api/v1/oncall/config"),
     api("/api/v1/oncall/shifts"),
     api(`/api/v1/oncall/audit?year=${state.year}&month=${state.oncallMonth}`),
+    api(`/api/v1/deductions?year=${state.year}`).catch(() => null),
     loadCalendar().catch(() => {}),
   ]);
   state.user = me.user;
@@ -270,6 +279,11 @@ async function loadWorkspace() {
   state.oncallShifts = ocSh.shifts;
   state.oncallCallouts = ocSh.callouts;
   state.oncallAudit = ocAud.audit;
+  if (dedRes) {
+    state.deductions = dedRes.deductions || null;
+    state.deductionsBreakdown = dedRes.breakdown || null;
+    state.deductionsCatalog = dedRes.catalog || null;
+  }
 
   if (
     !state.user.nif.startsWith("TMP") &&
@@ -795,6 +809,13 @@ function renderDashboardView(es) {
     ${s.recommended_remaining_irpf_rate != null && s.months_covered > 0 ? `<div class="alert alert-ok">🎯 <strong>${es ? "Ajuste Modelo 145" : "Modelo 145 Adjustment"}:</strong> ${es ? `IRPF recomendado para los meses restantes: <strong>${pct(s.recommended_remaining_irpf_rate)}</strong> · ${s.renta_filing_required ? "Obligado a presentar Renta" : "Por debajo del umbral obligatorio"}.` : `Recommended remaining IRPF rate: <strong>${pct(s.recommended_remaining_irpf_rate)}</strong>.`}</div>` : ""}
     ${s.multi_payer_alert ? `<div class="alert alert-warn">⚠️ ${esc(s.multi_payer_alert)}</div>` : ""}
     ${q4Margin > 0 ? `<div class="alert alert-ok">🎯 <strong>${es ? "Margen Plan de Pensiones:" : "Pension Margin:"}</strong> ${es ? "Te quedan" : "Remaining"} <span class="sensitive">${eur(q4Margin)}</span> (${es ? "ahorro fiscal actual:" : "current tax savings:"} <span class="sensitive">${eur(pen.estimated_tax_savings_eur)}</span>).</div>` : ""}
+    <div class="alert ${num(s.deductions_savings_eur) > 0 ? "alert-ok" : "alert-warn"}" style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+      <span>${num(s.deductions_savings_eur) > 0
+        ? `🧾 <strong>${es ? "Ayudas Renta aplicadas:" : "Applied Renta Tax Aids:"}</strong> ${es ? "Ahorras" : "Saving"} <span class="sensitive"><strong>${eur(s.deductions_savings_eur)}</strong></span> ${es ? "en tu declaración estimada." : "on your estimated tax bill."}`
+        : `🧾 <strong>${es ? "Optimiza tu Renta:" : "Optimize your Renta:"}</strong> ${es ? "Añade alquiler, hipoteca pre-2013, guardería, donativos, gimnasio o vehículo eléctrico para calcular tu devolución exacta." : "Add rent, pre-2013 mortgage, daycare, donations, gym or EV deductions for an exact Renta forecast."}`
+      }</span>
+      <button id="dash-go-deductions" class="btn btn-secondary btn-xs">🧾 ${num(s.deductions_savings_eur) > 0 ? (es ? "Ajustar ayudas" : "Edit aids") : (es ? "Calcular ayudas" : "Calculate aids")}</button>
+    </div>
 
     ${chartsHtml}
 
@@ -1115,6 +1136,312 @@ function renderPensionsView(es) {
         ${state.pensions.map((c) => `<tr><td>${c.contribution_date}</td><td>${c.plan_type === "individual" ? "Individual" : (es ? "Empresa" : "Employer")}</td><td class="sensitive">${esc(c.provider_name || "—")}</td><td class="sensitive">${eur(c.amount)}</td><td style="white-space:nowrap;"><button class="btn btn-secondary btn-xs" data-edit-pen="${c.id}" title="${es ? "Editar" : "Edit"}">✏️</button> <button class="btn btn-danger btn-xs" data-del-pen="${c.id}" title="${es ? "Eliminar" : "Delete"}">🗑️</button></td></tr>`).join("")}
       </tbody></table></div>` : `<p style="color:var(--muted);font-size:0.86rem;">${es ? "Aún no has registrado aportaciones este año." : "No contributions registered for this year yet."}</p>`}
     </div>` : ""}`;
+}
+
+function defaultDeductionsPayload() {
+  return {
+    union_dues_eur: "0.00",
+    professional_college_eur: "0.00",
+    legal_defense_eur: "0.00",
+    geographic_mobility: false,
+    active_worker_disability: "none",
+    spouse_pension_eur: "0.00",
+    joint_filing_mode: "individual",
+    compensatory_pension_eur: "0.00",
+    taxpayer_age: 30,
+    children_under_3_count: 0,
+    ascendants_65_count: 0,
+    ascendants_75_count: 0,
+    taxpayer_disability: "none",
+    taxpayer_disability_assistance: false,
+    dependents_disability_33_count: 0,
+    dependents_disability_65_count: 0,
+    dependents_disability_assistance_count: 0,
+    mortgage_pre_2013_eur: "0.00",
+    rent_pre_2015_eur: "0.00",
+    donations_ngo_eur: "0.00",
+    donations_ngo_recurrent: false,
+    political_party_dues_eur: "0.00",
+    energy_efficiency_20_eur: "0.00",
+    energy_efficiency_40_eur: "0.00",
+    energy_efficiency_60_eur: "0.00",
+    ev_purchase_eur: "0.00",
+    ev_charger_eur: "0.00",
+    startup_investment_eur: "0.00",
+    ceuta_melilla_resident: false,
+    child_alimony_eur: "0.00",
+    maternity_children_count: 0,
+    maternity_daycare_eur: "0.00",
+    maternity_already_received_advance: false,
+    large_family_category: "none",
+    large_family_extra_children: 0,
+    large_family_already_received_advance: false,
+    disability_care_dependents_count: 0,
+    disability_care_already_received_advance: false,
+    single_parent_2_children: false,
+    single_parent_already_received_advance: false,
+    regional_items: {},
+    other_autonomic_deduction_eur: "0.00",
+  };
+}
+
+function renderDeductionsView(es) {
+  const s = state.summary || {};
+  const d = state.deductions || defaultDeductionsPayload();
+  const bd = state.deductionsBreakdown;
+  const cat = state.deductionsCatalog || { region: state.user.autonomous_region, is_foral: false, rules: [] };
+  const activeRegion = state.isDemo ? state.demoDeductionsRegion : (cat.region || state.user.autonomous_region);
+  const num = (v) => Number(v || 0);
+
+  const baseLiab = bd ? num(bd.baseline_irpf_liability) : num(s.estimated_annual_irpf_liability);
+  const finalLiab = bd ? num(bd.final_irpf_liability) : num(s.estimated_annual_irpf_liability);
+  const savings = bd ? num(bd.total_tax_savings_eur) : num(s.deductions_savings_eur);
+  const projWithheld = num(s.projected_annual_irpf_withheld);
+  const rentaDelta = bd ? (projWithheld - finalLiab) : num(s.projected_renta_delta);
+
+  const regStatusList = (bd && bd.regional_items_status && bd.regional_items_status.length)
+    ? bd.regional_items_status
+    : (cat.rules || []).map((r) => ({ ...r, eligible: true, ineligible_reason: "", entered_value: (d.regional_items && d.regional_items[r.id]) || "0.00", computed_deduction: "0.00" }));
+
+  const nField = (id, label, val, hint, opts = {}) => `
+    <div class="field" style="margin-bottom:0;">
+      <label for="${id}">${label}</label>
+      <input id="${id}" type="number" min="${opts.min ?? 0}" ${opts.max != null ? `max="${opts.max}"` : ""} step="${opts.step ?? "0.01"}" value="${esc(val ?? 0)}"/>
+      ${hint ? `<span class="ded-hint">${hint}</span>` : ""}
+    </div>`;
+
+  const chkField = (id, label, checked, hint) => `
+    <div>
+      <label class="check-row" style="margin:0.2rem 0 0;"><input id="${id}" type="checkbox" ${checked ? "checked" : ""}/><span><strong>${label}</strong></span></label>
+      ${hint ? `<span class="ded-hint">${hint}</span>` : ""}
+    </div>`;
+
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">${es ? "Cuota IRPF sin ayudas" : "IRPF Without Aids"}</div>
+        <div class="kpi-val sensitive">${eur(baseLiab)}</div>
+        <div class="kpi-sub" style="color:var(--muted);">${esc(activeRegion)} · ${es ? "Retenido:" : "Withheld:"} <span class="sensitive">${eur(projWithheld)}</span></div>
+      </div>
+      <div class="kpi-card" style="border-color:var(--border-accent);">
+        <div class="kpi-label">${es ? "Ahorro total en ayudas" : "Total Tax Savings"}</div>
+        <div class="kpi-val sensitive" style="color:var(--emerald-bright);">+${eur(savings)}</div>
+        <div class="kpi-sub">${bd && bd.applied_items ? `${bd.applied_items.length} ${es ? "concepto(s) aplicado(s)" : "item(s) applied"}` : (es ? "Completa los bloques" : "Fill sections below")}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">${es ? "Resultado Renta Estimado" : "Projected Renta Result"}</div>
+        <div class="kpi-val sensitive" style="color:${rentaDelta >= 0 ? "var(--emerald-bright)" : "#FCA5A5"};">${rentaDelta >= 0 ? "+" : ""}${eur(rentaDelta)}</div>
+        <div class="kpi-sub" style="color:${rentaDelta >= 0 ? "var(--emerald-bright)" : "#FCA5A5"};">${rentaDelta >= 0 ? (es ? "A devolver por Hacienda" : "Tax refund") : (es ? "A ingresar a Hacienda" : "Tax due")}</div>
+      </div>
+    </div>
+
+    ${bd && bd.warnings && bd.warnings.length ? bd.warnings.map((w) => `<div class="alert alert-warn">⚠️ ${esc(w)}</div>`).join("") : ""}
+    ${state.user.is_beckham_regime ? `<div class="alert alert-warn">⚖️ <strong>Ley Beckham (24%):</strong> ${es ? "Con este régimen especial no aplican reducciones ni deducciones del régimen general LIRPF." : "Special 24% expat regime does not apply general LIRPF deductions."}</div>` : ""}
+
+    <form id="ded-form">
+      <div class="panel" style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+        <div>
+          <h3 style="margin-bottom:0.2rem;">🧾 ${es ? "Calculadora Completa de Ayudas para la Renta (LIRPF + CCAA)" : "Complete Spanish Renta Reliefs & Deductions"}</h3>
+          <p style="font-size:0.83rem;color:var(--muted);margin:0;">${es ? "Selecciona solo lo que aplique a tu caso. El motor aplica los topes legales, el límite de renta de tu CCAA y la cascada oficial de la AEAT." : "Fill only what applies to you. Legal caps, regional income limits, and the official AEAT cascade are computed automatically."}</p>
+        </div>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
+          <button id="ded-reset-btn" type="button" class="btn btn-secondary btn-sm">🧹 ${es ? "Limpiar todo" : "Reset all"}</button>
+          <button type="submit" class="btn btn-primary btn-sm">${state.isDemo ? (es ? "🧮 Simular en Demo" : "🧮 Preview in Demo") : (es ? "💾 Calcular y guardar" : "💾 Calculate & save")}</button>
+        </div>
+      </div>
+
+      <details class="ded-section" open>
+        <summary>👤 ${es ? "1. Situación personal, familiar y tributación (Arts. 57–60, 84 y 51.7)" : "1. Personal, Family & Joint Filing (Arts. 57–60, 84)"}</summary>
+        <div class="ded-section-body">
+          <div class="ded-grid">
+            ${nField("ded-age", es ? "Edad del contribuyente" : "Taxpayer age", d.taxpayer_age, es ? "Necesaria para ayudas jóvenes de tu CCAA e incrementos ≥65 (+1.150 €) / ≥75 (+2.550 €)." : "Used for regional youth limits and ≥65/≥75 allowances.", { min: 16, max: 120, step: "1" })}
+            ${nField("ded-u3", es ? "Hijos menores de 3 años" : "Children under 3 years old", d.children_under_3_count, es ? "Añade +2.800 € al mínimo familiar por cada hijo <3 años (Art. 58.2). Recuerda tener el total de hijos en Perfil 🛡️." : "Adds +2,800 € allowance per child <3 (Art. 58.2).", { min: 0, max: 10, step: "1" })}
+            <div class="field" style="margin-bottom:0;">
+              <label for="ded-joint">${es ? "Modalidad de declaración" : "Filing mode"}</label>
+              <select id="ded-joint">
+                <option value="individual" ${d.joint_filing_mode === "individual" ? "selected" : ""}>Individual (0 €)</option>
+                <option value="biparental" ${d.joint_filing_mode === "biparental" ? "selected" : ""}>${es ? "Conjunta matrimonio (+3.400 € base)" : "Joint married (+3,400 €)"}</option>
+                <option value="monoparental" ${d.joint_filing_mode === "monoparental" ? "selected" : ""}>${es ? "Conjunta monoparental (+2.150 € base)" : "Joint single-parent (+2,150 €)"}</option>
+              </select>
+              <span class="ded-hint">${es ? "Reducción Art. 84 LIRPF en base imponible." : "Art. 84 LIRPF base reduction."}</span>
+            </div>
+            ${nField("ded-spouse-pen", es ? "Plan pensiones del cónyuge (€)" : "Spouse pension plan (€)", d.spouse_pension_eur, es ? "Hasta 1.000 €/año si tu cónyuge gana < 8.000 € (Art. 51.7)." : "Up to 1,000 €/yr (Art. 51.7).")}
+            ${nField("ded-asc65", es ? "Ascendientes ≥65 a cargo" : "Ascendants ≥65 at charge", d.ascendants_65_count, es ? "+1.150 € de mínimo por cada ascendiente que conviva ≥65 años." : "+1,150 € per ascendant ≥65.", { min: 0, max: 4, step: "1" })}
+            ${nField("ded-asc75", es ? "Ascendientes ≥75 a cargo" : "Ascendants ≥75 at charge", d.ascendants_75_count, es ? "+2.550 € de mínimo por cada ascendiente ≥75 años." : "+2,550 € per ascendant ≥75.", { min: 0, max: 4, step: "1" })}
+            <div class="field" style="margin-bottom:0;">
+              <label for="ded-tdis">${es ? "Discapacidad del contribuyente" : "Taxpayer disability"}</label>
+              <select id="ded-tdis">
+                <option value="none" ${d.taxpayer_disability === "none" ? "selected" : ""}>${es ? "Sin discapacidad" : "None"}</option>
+                <option value="33_64" ${d.taxpayer_disability === "33_64" ? "selected" : ""}>33% – 64% (+3.000 €)</option>
+                <option value="65_plus" ${d.taxpayer_disability === "65_plus" ? "selected" : ""}>≥ 65% (+9.000 €)</option>
+              </select>
+            </div>
+            ${nField("ded-ddis33", es ? "Familiares discapacidad 33–64%" : "Dependents disability 33–64%", d.dependents_disability_33_count, "+3.000 €/persona (Art. 60).", { min: 0, max: 10, step: "1" })}
+            ${nField("ded-ddis65", es ? "Familiares discapacidad ≥65%" : "Dependents disability ≥65%", d.dependents_disability_65_count, "+9.000 €/persona (Art. 60).", { min: 0, max: 10, step: "1" })}
+            ${nField("ded-ddis-as", es ? "Familiares con movilidad reducida/ayuda" : "Dependents assistance needs", d.dependents_disability_assistance_count, "+3.000 €/persona adicional.", { min: 0, max: 10, step: "1" })}
+            ${nField("ded-comp-pen", es ? "Pensión compensatoria cónyuge (€)" : "Spousal compensatory alimony (€)", d.compensatory_pension_eur, es ? "Fijada por sentencia judicial (Art. 55)." : "Court-ordered (Art. 55).")}
+            ${nField("ded-child-al", es ? "Anualidades alimentos a hijos (€)" : "Child alimony paid (€)", d.child_alimony_eur, es ? "Aplica escala separada +1.980 € mínimo (Arts. 64 y 75)." : "Separate scale (Arts. 64 & 75).")}
+          </div>
+          ${chkField("ded-tdis-as", es ? "Contribuyente con movilidad reducida o necesidad de 3.ª persona (+3.000 €)" : "Taxpayer reduced mobility / assistance (+3,000 €)", d.taxpayer_disability_assistance)}
+        </div>
+      </details>
+
+      <details class="ded-section">
+        <summary>💼 ${es ? "2. Gastos laborales deducibles (Art. 19 LIRPF)" : "2. Work-Related Deductible Expenses (Art. 19)"}</summary>
+        <div class="ded-section-body">
+          <div class="ded-grid">
+            ${nField("ded-union", es ? "Cuotas sindicales (€/año)" : "Union dues (€/yr)", d.union_dues_eur, es ? "100% deducible sin límite (Art. 19.2.d)." : "100% deductible (Art. 19.2.d).")}
+            ${nField("ded-college", es ? "Colegio profesional obligatorio (€)" : "Mandatory professional bar (€)", d.professional_college_eur, es ? "Deducible hasta 500 €/año si colegiación obligatoria." : "Capped at 500 €/yr.")}
+            ${nField("ded-legal", es ? "Defensa jurídica laboral (€)" : "Labor legal defense (€)", d.legal_defense_eur, es ? "Litigios frente al empleador, hasta 300 €/año (Art. 19.2.e)." : "Capped at 300 €/yr.")}
+            <div class="field" style="margin-bottom:0;">
+              <label for="ded-adis">${es ? "Trabajador activo con discapacidad" : "Active worker with disability"}</label>
+              <select id="ded-adis">
+                <option value="none" ${d.active_worker_disability === "none" ? "selected" : ""}>${es ? "No aplica" : "None"}</option>
+                <option value="33_64" ${d.active_worker_disability === "33_64" ? "selected" : ""}>33% – 64% (+3.500 € gasto trabajo)</option>
+                <option value="65_plus" ${d.active_worker_disability === "65_plus" ? "selected" : ""}>≥ 65% (+7.750 € gasto trabajo)</option>
+              </select>
+            </div>
+          </div>
+          ${chkField("ded-geo", es ? "Movilidad geográfica (+2.000 € adicionales — Art. 19.2.f)" : "Geographic mobility (+2,000 € — Art. 19.2.f)", d.geographic_mobility, es ? "Si estabas inscrito como demandante de empleo y aceptaste un trabajo que exigió traslado de residencia a otro municipio." : "Unemployed registered jobseeker accepting employment requiring municipal relocation.")}
+        </div>
+      </details>
+
+      <details class="ded-section">
+        <summary>🏠 ${es ? "3. Vivienda y eficiencia energética (DT 18.ª, DT 15.ª y DA 50.ª)" : "3. Housing & Energy Efficiency (DT 18, DT 15, DA 50)"}</summary>
+        <div class="ded-section-body">
+          <div class="ded-grid">
+            ${nField("ded-mort", es ? "Hipoteca habitual compra pre-2013 (€ pagado)" : "Pre-2013 mortgage paid (€)", d.mortgage_pre_2013_eur, es ? "15% sobre hasta 9.040 €/año (máx. 1.356 € de ahorro)." : "15% up to 9,040 €/yr (max 1,356 €).")}
+            ${nField("ded-rent15", es ? "Alquiler contrato pre-2015 (€ pagado)" : "Pre-2015 lease rent paid (€)", d.rent_pre_2015_eur, es ? "10,05% estatal si BI < 24.107,20 € (con fórmula decreciente)." : "10.05% if BI < 24,107.20 €.")}
+            ${nField("ded-ee20", es ? "Obras eficiencia energética ≥7% (€)" : "Energy efficiency works ≥7% (€)", d.energy_efficiency_20_eur, es ? "20% sobre hasta 5.000 € (máx. 1.000 €) con CEE." : "20% up to 5,000 €.")}
+            ${nField("ded-ee40", es ? "Obras ahorro ≥30% o letra A/B (€)" : "Energy works ≥30% or A/B (€)", d.energy_efficiency_40_eur, es ? "40% sobre hasta 7.500 € (máx. 3.000 €)." : "40% up to 7,500 €.")}
+            ${nField("ded-ee60", es ? "Rehabilitación energética edificio (€)" : "Building energy rehab (€)", d.energy_efficiency_60_eur, es ? "60% sobre hasta 5.000 €/año (máx. 3.000 €)." : "60% up to 5,000 €/yr.")}
+          </div>
+        </div>
+      </details>
+
+      <details class="ded-section">
+        <summary>🌱 ${es ? "4. Vehículo eléctrico, donativos e inversión (Ley 49/2002 y DA 58.ª)" : "4. EV, Donations & Startups (Law 49/2002, DA 58)"}</summary>
+        <div class="ded-section-body">
+          <div class="ded-grid">
+            ${nField("ded-ngo", es ? "Donativos a ONGs / Fundaciones (€)" : "NGO donations (€)", d.donations_ngo_eur, es ? "80% de los primeros 250 € + 40% del resto (45% si recurrente). Tope 10% base." : "80% first 250 € + 40%/45% rest.")}
+            ${nField("ded-ev", es ? "Compra vehículo eléctrico enchufable (€)" : "Electric vehicle purchase (€)", d.ev_purchase_eur, es ? "15% sobre base máx. 20.000 € → hasta 3.000 € (DA 58.ª)." : "15% up to 20,000 € → max 3,000 €.")}
+            ${nField("ded-chg", es ? "Instalación punto de recarga VE (€)" : "EV charger installation (€)", d.ev_charger_eur, es ? "15% sobre base máx. 4.000 € → hasta 600 € (DA 58.ª)." : "15% up to 4,000 € → max 600 €.")}
+            ${nField("ded-startup", es ? "Inversión en Startups (Art. 68.1) (€)" : "Startup investment (€)", d.startup_investment_eur, es ? "50% sobre hasta 100.000 € en empresas de nueva creación." : "50% up to 100,000 €.")}
+            ${nField("ded-pol", es ? "Cuotas a partidos políticos (€)" : "Political party dues (€)", d.political_party_dues_eur, es ? "20% sobre hasta 600 € → máx. 120 € (Art. 68.3.c)." : "20% up to 600 € → max 120 €.")}
+          </div>
+          <div style="display:flex;gap:1.2rem;flex-wrap:wrap;">
+            ${chkField("ded-ngo-rec", es ? "Donativo recurrente ≥3 años misma ONG (45% en vez de 40%)" : "Recurring ≥3 yrs NGO donation (45%)", d.donations_ngo_recurrent)}
+            ${chkField("ded-ceuta", es ? "Residente habitual en Ceuta o Melilla (bonificación 60% en cuota)" : "Ceuta/Melilla resident (60% tax credit)", d.ceuta_melilla_resident)}
+          </div>
+        </div>
+      </details>
+
+      <details class="ded-section">
+        <summary>👶 ${es ? "5. Deducciones negativas / Cheques familiares (Arts. 81 y 81 bis)" : "5. Negative Tax Credits / Family Checks (Arts. 81 & 81 bis)"}</summary>
+        <div class="ded-section-body">
+          <div class="ded-grid">
+            <div class="ded-rule-card">
+              ${nField("ded-mat-ch", es ? "Hijos <3 años con Maternidad (1.200 €/año)" : "Maternity children <3 (1,200 €/yr)", d.maternity_children_count, es ? "Art. 81 LIRPF (100 €/mes por hijo)." : "Art. 81 LIRPF.", { min: 0, max: 10, step: "1" })}
+              ${nField("ded-mat-dc", es ? "Gastos guardería autorizada (€/año)" : "Authorized daycare expenses (€)", d.maternity_daycare_eur, es ? "Incremento adicional hasta 1.000 €/año por hijo (no se anticipa)." : "Up to 1,000 €/child extra.")}
+              ${chkField("ded-mat-adv", es ? "¿Ya cobras los 100 €/mes por anticipado?" : "Already receiving 100 €/mo advance?", d.maternity_already_received_advance)}
+            </div>
+            <div class="ded-rule-card">
+              <div class="field" style="margin-bottom:0;">
+                <label for="ded-lf-cat">${es ? "Título de Familia Numerosa" : "Large family category"}</label>
+                <select id="ded-lf-cat">
+                  <option value="none" ${d.large_family_category === "none" ? "selected" : ""}>${es ? "No aplica" : "None"}</option>
+                  <option value="general" ${d.large_family_category === "general" ? "selected" : ""}>General (1.200 €/año)</option>
+                  <option value="especial" ${d.large_family_category === "especial" ? "selected" : ""}>Especial (2.400 €/año)</option>
+                </select>
+              </div>
+              ${nField("ded-lf-ext", es ? "Hijos que exceden del mínimo (600 €/hijo)" : "Extra children (+600 €/each)", d.large_family_extra_children, "", { min: 0, max: 15, step: "1" })}
+              ${chkField("ded-lf-adv", es ? "¿Ya cobras el abono anticipado?" : "Already receiving advance?", d.large_family_already_received_advance)}
+            </div>
+            <div class="ded-rule-card">
+              ${nField("ded-dc-cnt", es ? "Personas discapacidad a cargo (1.200 €/u)" : "Disabled dependents at charge (1,200 €)", d.disability_care_dependents_count, es ? "Descendientes, ascendientes o cónyuge con ≥33%." : "Art. 81 bis.", { min: 0, max: 10, step: "1" })}
+              ${chkField("ded-dc-adv", es ? "¿Ya cobras el abono anticipado?" : "Already receiving advance?", d.disability_care_already_received_advance)}
+            </div>
+            <div class="ded-rule-card">
+              ${chkField("ded-sp2", es ? "Familia monoparental con 2 hijos (1.200 €)" : "Single parent with 2 children (1,200 €)", d.single_parent_2_children, es ? "Sin derecho a percibir anualidades por alimentos." : "Art. 81 bis.1.d.")}
+              ${chkField("ded-sp2-adv", es ? "¿Ya cobras el abono anticipado?" : "Already receiving advance?", d.single_parent_already_received_advance)}
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="ded-section" open>
+        <summary>🗺️ ${es ? `6. Deducciones autonómicas (${esc(activeRegion)})` : `6. Regional Deductions (${esc(activeRegion)})`}</summary>
+        <div class="ded-section-body">
+          ${state.isDemo ? `
+            <div class="field-row" style="max-width:380px;">
+              <div class="field" style="margin-bottom:0;">
+                <label for="ded-demo-region">${es ? "Probar comunidad autónoma en Demo" : "Preview CCAA in Demo"}</label>
+                <select id="ded-demo-region" class="year-select" style="margin-top:0;">${REGIONS.map((r) => `<option value="${r}" ${r === activeRegion ? "selected" : ""}>${r}</option>`).join("")}</select>
+              </div>
+            </div>` : ""}
+          ${cat.is_foral ? `<div class="alert alert-warn">ℹ️ ${es ? "Navarra y País Vasco tienen Hacienda Foral propia; las deducciones comunes aquí son orientativas." : "Foral regions apply their own regional tax code; figures shown are indicative."}</div>` : ""}
+          ${regStatusList.length ? `
+            <div class="ded-grid">
+              ${regStatusList.map((r) => `
+                <div class="ded-rule-card ${r.eligible ? "" : "ineligible"}">
+                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.4rem;">
+                    <span class="badge-info">${esc(r.category)}</span>
+                    <span class="${r.eligible ? "badge-ok" : "badge-warn"}">${r.eligible ? (es ? "✅ Elegible" : "✅ Eligible") : (es ? "⚠️ Límite superado" : "⚠️ Over limit")}</span>
+                  </div>
+                  <strong style="font-size:0.9rem;">${esc(r.title)}</strong>
+                  <p style="font-size:0.76rem;color:var(--muted);margin:0;line-height:1.4;">${esc(r.description)}</p>
+                  <div class="field" style="margin-bottom:0;">
+                    <label for="reg-${esc(r.id)}">${esc(r.unit_label)}</label>
+                    <input id="reg-${esc(r.id)}" data-reg-rule="${esc(r.id)}" type="number" min="0" step="${r.input_type === "count_fixed" ? "1" : "0.01"}" value="${esc(r.entered_value || "0.00")}"/>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:var(--muted);">
+                    <span>${esc(r.legal_ref)}</span>
+                    ${num(r.computed_deduction) > 0 ? `<strong style="color:var(--emerald-bright);">−${eur(r.computed_deduction)}</strong>` : ""}
+                  </div>
+                  ${!r.eligible && r.ineligible_reason ? `<span class="ded-hint" style="color:#FCD34D;">${esc(r.ineligible_reason)}</span>` : ""}
+                </div>
+              `).join("")}
+            </div>` : `<p style="color:var(--muted);font-size:0.86rem;">${es ? "No hay reglas autonómicas específicas precargadas para esta región; puedes usar el campo de otras deducciones." : "No preset regional rules for this selection; use the custom regional deduction field below."}</p>`}
+          <div style="max-width:340px;">
+            ${nField("ded-other-auto", es ? "Otras deducciones autonómicas directas (€)" : "Other direct regional deductions (€)", d.other_autonomic_deduction_eur, es ? "Si aplicas una deducción autonómica específica adicional no listada arriba." : "Any extra regional quota deduction.")}
+          </div>
+        </div>
+      </details>
+    </form>
+
+    ${bd ? `
+    <details class="ded-section">
+      <summary>🧮 ${es ? "Desglose completo paso a paso (Cascada Oficial AEAT)" : "Step-by-Step AEAT Tax Waterfall Breakdown"}</summary>
+      <div class="ded-section-body">
+        <div class="grid-2" style="margin-bottom:0;">
+          <div class="panel" style="margin-bottom:0;">
+            <h4 style="margin-bottom:0.65rem;">${es ? "Liquidación IRPF" : "IRPF Settlement"}</h4>
+            <div class="ded-cascade-row"><span>${es ? "Bruto anual sujeto a IRPF" : "Taxable annual gross"}</span><strong class="sensitive">${eur(bd.taxable_gross)}</strong></div>
+            <div class="ded-cascade-row"><span>(−) ${es ? "Seguridad Social" : "Social Security"}</span><strong class="sensitive">−${eur(bd.annual_ss)}</strong></div>
+            <div class="ded-cascade-row"><span>(−) ${es ? "Gastos deducibles trabajo (Art. 19)" : "Work expenses (Art. 19)"}</span><strong class="sensitive">−${eur(bd.work_expenses_total)}</strong></div>
+            <div class="ded-cascade-row"><span>(−) ${es ? "Reducción rendimientos trabajo (Art. 20)" : "Art. 20 reduction"}</span><strong class="sensitive">−${eur(bd.art20_reduction)}</strong></div>
+            <div class="ded-cascade-row highlight"><span>= ${es ? "Base Imponible General" : "General Taxable Income"}</span><strong class="sensitive">${eur(bd.general_taxable_income)}</strong></div>
+            <div class="ded-cascade-row"><span>(−) ${es ? "Reducciones base (pensiones, conjunta…)" : "Base reductions"}</span><strong class="sensitive">−${eur(bd.base_reductions_total)}</strong></div>
+            <div class="ded-cascade-row highlight"><span>= ${es ? "Base Liquidable General" : "Liquidable Base"}</span><strong class="sensitive">${eur(bd.liquidable_base)}</strong></div>
+            <div class="ded-cascade-row"><span>${es ? "Mínimo Personal y Familiar" : "Personal & Family Minimum"}</span><strong class="sensitive">${eur(bd.personal_family_minimum)}</strong></div>
+            <div class="ded-cascade-row"><span>${es ? "Cuota Íntegra (Estatal + Autonómica)" : "Gross Quota (State + Regional)"}</span><strong class="sensitive">${eur(num(bd.state_gross_quota) + num(bd.autonomic_gross_quota))}</strong></div>
+            <div class="ded-cascade-row"><span>(−) ${es ? "Deducciones en cuota + Ceuta/Melilla" : "Quota deductions"}</span><strong class="sensitive" style="color:var(--emerald-bright);">−${eur(num(bd.state_quota_deductions) + num(bd.autonomic_quota_deductions) + num(bd.ceuta_melilla_bonus))}</strong></div>
+            <div class="ded-cascade-row"><span>(−) ${es ? "Deducciones negativas (Arts. 81/81 bis)" : "Negative tax credits"}</span><strong class="sensitive" style="color:var(--emerald-bright);">−${eur(bd.negative_deductions_total)}</strong></div>
+            <div class="ded-cascade-row highlight"><span>= ${es ? "Cuota IRPF Final Estimada" : "Final IRPF Liability"}</span><strong class="sensitive">${eur(bd.final_irpf_liability)}</strong></div>
+          </div>
+
+          <div class="panel" style="margin-bottom:0;">
+            <h4 style="margin-bottom:0.65rem;">${es ? "Ayudas y deducciones aplicadas" : "Applied Reliefs & Deductions"}</h4>
+            ${bd.applied_items && bd.applied_items.length ? `
+              <div class="table-wrap"><table><thead><tr><th>${es ? "Concepto" : "Item"}</th><th>${es ? "Ref." : "Ref."}</th><th>${es ? "Importe" : "Amount"}</th></tr></thead><tbody>
+                ${bd.applied_items.map((it) => `<tr><td><strong>${esc(it.label)}</strong><br/><span style="font-size:0.72rem;color:var(--muted);">${esc(it.level)}</span></td><td style="font-size:0.75rem;color:var(--muted);">${esc(it.legal_ref)}</td><td class="sensitive" style="font-weight:700;color:var(--emerald-bright);">${eur(it.deducted_base_or_quota)}</td></tr>`).join("")}
+              </tbody></table></div>
+            ` : `<p style="color:var(--muted);font-size:0.86rem;">${es ? "Aún no has activado ayudas adicionales sobre el cálculo base LIRPF." : "No extra reliefs active beyond baseline LIRPF yet."}</p>`}
+          </div>
+        </div>
+        <p style="font-size:0.76rem;color:var(--muted);margin:0.4rem 0 0;">⚖️ ${es ? "Estimación orientativa basada en LIRPF y normativa autonómica general vigente. Verifica siempre los requisitos específicos de tu caso y certificados en Renta Web (AEAT)." : "Indicative LIRPF estimate. Always verify final eligibility and official certificates in Renta Web (AEAT)."}</p>
+      </div>
+    </details>` : ""}`;
 }
 
 function renderPayrollsView(es) {
@@ -1450,6 +1777,7 @@ function renderApp() {
   const es = state.lang === "es";
   const navs = [
     ["dashboard", "📊", "Dashboard"],
+    ["deductions", "🧾", es ? "Renta" : "Tax Aids"],
     ["oncall", "⏱️", es ? "Guardias" : "On-Call"],
     ["calendar", "📅", es ? "Calendario" : "Calendar"],
     ["pensions", "🏦", es ? "Pensiones" : "Pensions"],
@@ -1462,6 +1790,7 @@ function renderApp() {
 
   let bodyHtml = "";
   if (state.view === "dashboard" && state.summary) bodyHtml = renderDashboardView(es);
+  else if (state.view === "deductions") bodyHtml = renderDeductionsView(es);
   else if (state.view === "oncall") bodyHtml = renderOncallView(es);
   else if (state.view === "calendar") bodyHtml = renderCalendarView(es);
   else if (state.view === "pensions") bodyHtml = renderPensionsView(es);
@@ -1604,7 +1933,9 @@ function renderApp() {
     };
   }
 
-  // Empty state buttons
+  // Empty state & Dashboard shortcut buttons
+  const dashGoDed = document.getElementById("dash-go-deductions");
+  if (dashGoDed) dashGoDed.onclick = () => { state.view = "deductions"; render(); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const goPay = document.getElementById("empty-go-pay");
   if (goPay) goPay.onclick = () => { state.view = "payrolls"; render(); };
   const openTour = document.getElementById("empty-open-tour");
@@ -1885,6 +2216,118 @@ function renderApp() {
           toast(es ? "Festivos locales guardados y sincronizados con Guardias." : "Local holidays saved & synced with On-Call.", "ok");
         } catch (err) { toast(err.message, "err"); }
       });
+    };
+  }
+
+  // Deductions ("Renta y Ayudas") handlers
+  const collectDeductionsForm = () => {
+    const numVal = (id, def = "0.00") => {
+      const el = document.getElementById(id);
+      return el && el.value !== "" ? String(Math.max(0, Number(el.value))) : def;
+    };
+    const intVal = (id, def = 0) => {
+      const el = document.getElementById(id);
+      return el && el.value !== "" ? Math.max(0, parseInt(el.value, 10) || 0) : def;
+    };
+    const chkVal = (id) => Boolean(document.getElementById(id)?.checked);
+    const selVal = (id, def) => document.getElementById(id)?.value || def;
+    const regional = {};
+    document.querySelectorAll("[data-reg-rule]").forEach((inp) => {
+      const rid = inp.getAttribute("data-reg-rule");
+      const v = Number(inp.value || 0);
+      if (rid && v > 0) regional[rid] = String(v);
+    });
+    return {
+      union_dues_eur: numVal("ded-union"),
+      professional_college_eur: numVal("ded-college"),
+      legal_defense_eur: numVal("ded-legal"),
+      geographic_mobility: chkVal("ded-geo"),
+      active_worker_disability: selVal("ded-adis", "none"),
+      spouse_pension_eur: numVal("ded-spouse-pen"),
+      joint_filing_mode: selVal("ded-joint", "individual"),
+      compensatory_pension_eur: numVal("ded-comp-pen"),
+      taxpayer_age: Math.max(16, Math.min(120, intVal("ded-age", 30))),
+      children_under_3_count: intVal("ded-u3"),
+      ascendants_65_count: intVal("ded-asc65"),
+      ascendants_75_count: intVal("ded-asc75"),
+      taxpayer_disability: selVal("ded-tdis", "none"),
+      taxpayer_disability_assistance: chkVal("ded-tdis-as"),
+      dependents_disability_33_count: intVal("ded-ddis33"),
+      dependents_disability_65_count: intVal("ded-ddis65"),
+      dependents_disability_assistance_count: intVal("ded-ddis-as"),
+      mortgage_pre_2013_eur: numVal("ded-mort"),
+      rent_pre_2015_eur: numVal("ded-rent15"),
+      donations_ngo_eur: numVal("ded-ngo"),
+      donations_ngo_recurrent: chkVal("ded-ngo-rec"),
+      political_party_dues_eur: numVal("ded-pol"),
+      energy_efficiency_20_eur: numVal("ded-ee20"),
+      energy_efficiency_40_eur: numVal("ded-ee40"),
+      energy_efficiency_60_eur: numVal("ded-ee60"),
+      ev_purchase_eur: numVal("ded-ev"),
+      ev_charger_eur: numVal("ded-chg"),
+      startup_investment_eur: numVal("ded-startup"),
+      ceuta_melilla_resident: chkVal("ded-ceuta"),
+      child_alimony_eur: numVal("ded-child-al"),
+      maternity_children_count: intVal("ded-mat-ch"),
+      maternity_daycare_eur: numVal("ded-mat-dc"),
+      maternity_already_received_advance: chkVal("ded-mat-adv"),
+      large_family_category: selVal("ded-lf-cat", "none"),
+      large_family_extra_children: intVal("ded-lf-ext"),
+      large_family_already_received_advance: chkVal("ded-lf-adv"),
+      disability_care_dependents_count: intVal("ded-dc-cnt"),
+      disability_care_already_received_advance: chkVal("ded-dc-adv"),
+      single_parent_2_children: chkVal("ded-sp2"),
+      single_parent_already_received_advance: chkVal("ded-sp2-adv"),
+      regional_items: regional,
+      other_autonomic_deduction_eur: numVal("ded-other-auto"),
+    };
+  };
+  const submitDeductions = async (payload, btn, busyMsg) => {
+    await withBusy(btn, busyMsg, async () => {
+      try {
+        const res = state.isDemo
+          ? await api("/api/v1/demo/deductions/preview", {
+              method: "POST",
+              body: JSON.stringify({ year: state.year, region: state.demoDeductionsRegion, deductions: payload }),
+            })
+          : await api(`/api/v1/deductions?year=${state.year}`, {
+              method: "PUT",
+              body: JSON.stringify(payload),
+            });
+        state.deductions = res.deductions;
+        state.deductionsBreakdown = res.breakdown;
+        state.deductionsCatalog = res.catalog;
+        if (res.summary) state.summary = res.summary;
+        render();
+        toast(
+          state.isDemo
+            ? (es ? "Simulación de ayudas actualizada (Demo)." : "Demo reliefs preview updated.")
+            : (es ? "Ayudas guardadas y Renta recalculada." : "Tax aids saved & Renta updated."),
+          "ok",
+        );
+      } catch (err) { toast(err.message, "err"); }
+    });
+  };
+  const dedForm = document.getElementById("ded-form");
+  if (dedForm) {
+    dedForm.onsubmit = async (e) => {
+      e.preventDefault();
+      await submitDeductions(collectDeductionsForm(), e.submitter, es ? "Calculando…" : "Calculating…");
+    };
+  }
+  const dedReset = document.getElementById("ded-reset-btn");
+  if (dedReset) {
+    dedReset.onclick = async (e) => {
+      await submitDeductions(defaultDeductionsPayload(), e.currentTarget, es ? "Limpiando…" : "Resetting…");
+    };
+  }
+  const dedDemoReg = document.getElementById("ded-demo-region");
+  if (dedDemoReg) {
+    dedDemoReg.onchange = async () => {
+      state.demoDeductionsRegion = dedDemoReg.value;
+      const curPayload = collectDeductionsForm();
+      curPayload.regional_items = {};
+      await submitDeductions(curPayload, null, "");
     };
   }
 

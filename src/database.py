@@ -23,6 +23,7 @@ from src.crypto import (
     generate_totp_secret,
     verify_totp_code,
 )
+from src.deductions import TaxDeductionsInput
 from src.models import (
     ActiveSession,
     AdminPlatformMetrics,
@@ -39,6 +40,7 @@ from src.models import (
     UserProfile,
     UserProfileRead,
     UserRegisterSchema,
+    UserTaxDeductions,
 )
 from src.security import (
     AdminAccessError,
@@ -1001,3 +1003,77 @@ class AdminRepository:
             stmt = select(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit)
             rows = session.scalars(stmt).all()
             return [AuditLogRead.model_validate(row) for row in rows]
+
+
+class TaxDeductionsRepository:
+    """Tenant-isolated CRUD for per-year Spanish IRPF tax reliefs & deductions."""
+
+    def __init__(self, db_manager: DatabaseManager) -> None:
+        self._db = db_manager
+
+    def get_for_year(self, user_id: UUID, fiscal_year: int) -> TaxDeductionsInput:
+        with self._db.session(tenant_user_id=user_id) as session:
+            row = session.scalar(
+                select(UserTaxDeductions).where(
+                    UserTaxDeductions.user_id == user_id,
+                    UserTaxDeductions.fiscal_year == fiscal_year,
+                )
+            )
+            if row is None:
+                return TaxDeductionsInput()
+            try:
+                return TaxDeductionsInput.model_validate_json(row.deductions_json)
+            except Exception:
+                return TaxDeductionsInput()
+
+    def upsert_for_year(
+        self, user_id: UUID, fiscal_year: int, payload: TaxDeductionsInput
+    ) -> TaxDeductionsInput:
+        serialized = payload.model_dump_json()
+        with self._db.session(tenant_user_id=user_id) as session:
+            row = session.scalar(
+                select(UserTaxDeductions).where(
+                    UserTaxDeductions.user_id == user_id,
+                    UserTaxDeductions.fiscal_year == fiscal_year,
+                )
+            )
+            if row is None:
+                row = UserTaxDeductions(
+                    user_id=user_id,
+                    fiscal_year=fiscal_year,
+                    deductions_json=serialized,
+                )
+                session.add(row)
+            else:
+                row.deductions_json = serialized
+            session.add(
+                AuditLog(
+                    actor_user_id=user_id,
+                    action="UPSERT_TAX_DEDUCTIONS",
+                    target_user_id=user_id,
+                    details=f"year={fiscal_year}",
+                )
+            )
+            return payload
+
+    def list_all(self, user_id: UUID) -> list[dict[str, Any]]:
+        with self._db.session(tenant_user_id=user_id) as session:
+            rows = session.scalars(
+                select(UserTaxDeductions)
+                .where(UserTaxDeductions.user_id == user_id)
+                .order_by(UserTaxDeductions.fiscal_year.asc())
+            ).all()
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                try:
+                    parsed = TaxDeductionsInput.model_validate_json(row.deductions_json)
+                except Exception:
+                    parsed = TaxDeductionsInput()
+                result.append(
+                    {
+                        "fiscal_year": row.fiscal_year,
+                        "deductions": parsed.model_dump(mode="json"),
+                        "updated_at": row.updated_at.isoformat(),
+                    }
+                )
+            return result

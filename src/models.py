@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -387,6 +387,28 @@ class UserLocalHoliday(Base):
     )
 
 
+class UserTaxDeductions(Base):
+    """Per-user per-year Spanish IRPF tax relief & regional deduction inputs."""
+
+    __tablename__ = "user_tax_deductions"
+    __table_args__ = (
+        UniqueConstraint("user_id", "fiscal_year", name="uq_user_tax_deductions_year"),
+        Index("idx_tax_deductions_user_year", "user_id", "fiscal_year"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    fiscal_year: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    deductions_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
 # ==============================================================================
 # Pydantic v2 Domain & API Schemas
 # ==============================================================================
@@ -605,6 +627,8 @@ class FiscalSummary(BaseModel):
     renta_filing_required: bool = False
     multi_payer_alert: str | None = None
     recommended_remaining_irpf_rate: Decimal | None = None
+    deductions_savings_eur: Decimal = Decimal("0.00")
+    deductions_breakdown: dict[str, Any] | None = None
 
 
 class WhatIfSimulationResult(BaseModel):
