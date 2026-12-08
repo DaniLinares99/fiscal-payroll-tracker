@@ -56,7 +56,9 @@ const state = {
   editingPayroll: null,
   viewingPayroll: null,
   simResult: null,
+  simInput: { pct: "5", bonus: "0", irpf: "" },
   offerResult: null,
+  offerInput: { cur: null, nw: null },
   totpSetup: null,
   totpRecoveryCodes: null,
   deleteModalOpen: false,
@@ -783,9 +785,9 @@ function renderDashboardView(es) {
       <div class="panel" style="margin-bottom:0;">
         <h3>🔮 ${es ? "Simulador «Qué pasa si…»" : "What-If Fiscal Simulator"}</h3>
         <form id="sim-form" class="field-row">
-          <div class="field"><label>${es ? "Subida / bajada salarial (%)" : "Salary change (%)"}</label><input id="sim-pct" type="number" step="any" value="5"/></div>
-          <div class="field"><label>${es ? "Bonus extra (€)" : "Extra bonus (€)"}</label><input id="sim-bonus" type="number" step="any" value="0"/></div>
-          <div class="field"><label>${es ? "IRPF personalizado (%)" : "Custom IRPF (%)"}</label><input id="sim-irpf" type="number" step="any" placeholder="${es ? "Auto" : "Auto"}"/></div>
+          <div class="field"><label>${es ? "Subida / bajada salarial (%)" : "Salary change (%)"}</label><input id="sim-pct" type="number" step="any" value="${esc(state.simInput.pct)}"/></div>
+          <div class="field"><label>${es ? "Bonus extra (€)" : "Extra bonus (€)"}</label><input id="sim-bonus" type="number" step="any" value="${esc(state.simInput.bonus)}"/></div>
+          <div class="field"><label>${es ? "IRPF personalizado (%)" : "Custom IRPF (%)"}</label><input id="sim-irpf" type="number" step="any" value="${esc(state.simInput.irpf)}" placeholder="${es ? "Auto" : "Auto"}"/></div>
           <button class="btn btn-primary btn-sm" type="submit">🧮 ${es ? "Simular" : "Simulate"}</button>
         </form>
         ${state.simResult ? `
@@ -802,16 +804,16 @@ function renderDashboardView(es) {
       <div class="panel" style="margin-bottom:0;">
         <h3>💼 ${es ? "Comparador de Nueva Oferta Salarial" : "Job Offer Net Comparator"}</h3>
         <form id="offer-form" class="field-row">
-          <div class="field"><label>${es ? "Bruto actual (€)" : "Current gross (€)"}</label><input id="off-cur" type="number" step="any" min="0" required value="${Math.round(num(s.projected_annual_gross) || 40000)}"/></div>
-          <div class="field"><label>${es ? "Nueva oferta (€)" : "Offer gross (€)"}</label><input id="off-new" type="number" step="any" min="0" required value="${Math.round((num(s.projected_annual_gross) || 40000) + 8000)}"/></div>
+          <div class="field"><label>${es ? "Bruto actual (€)" : "Current gross (€)"}</label><input id="off-cur" type="number" step="any" min="0" required value="${esc(state.offerInput.cur ?? Math.round(num(s.projected_annual_gross) || 40000))}"/></div>
+          <div class="field"><label>${es ? "Nueva oferta (€)" : "Offer gross (€)"}</label><input id="off-new" type="number" step="any" min="0" required value="${esc(state.offerInput.nw ?? Math.round((num(s.projected_annual_gross) || 40000) + 8000))}"/></div>
           <button class="btn btn-primary btn-sm" type="submit">⚖️ ${es ? "Comparar" : "Compare"}</button>
         </form>
         ${state.offerResult ? `
           <div class="detail-grid" style="margin-top:0.85rem;">
             <div class="detail-item"><span>${es ? "Neto mensual actual" : "Current monthly net"}</span><strong class="sensitive">${eur(state.offerResult.current_monthly_net)}</strong></div>
             <div class="detail-item"><span>${es ? "Neto mensual oferta" : "Offer monthly net"}</span><strong class="sensitive">${eur(state.offerResult.offer_monthly_net)}</strong></div>
-            <div class="detail-item"><span>${es ? "Ganancia neta/mes" : "Monthly gain"}</span><strong class="sensitive" style="color:var(--emerald-bright);">+${eur(state.offerResult.monthly_net_delta)}</strong></div>
-            <div class="detail-item"><span>${es ? "IRPF efectivo oferta" : "Offer effective IRPF"}</span><strong class="sensitive">${pct(state.offerResult.offer_effective_irpf_pct)}</strong></div>
+            <div class="detail-item"><span>${es ? "Ganancia neta/mes" : "Monthly gain"}</span><strong class="sensitive" style="color:${num(state.offerResult.monthly_net_delta) >= 0 ? "var(--emerald-bright)" : "#F87171"};">${num(state.offerResult.monthly_net_delta) >= 0 ? "+" : ""}${eur(state.offerResult.monthly_net_delta)}</strong></div>
+            <div class="detail-item"><span>${es ? "IRPF efectivo oferta" : "Offer effective IRPF"}</span><strong class="sensitive">${pct(state.offerResult.offer_effective_rate)}</strong></div>
           </div>
           <button id="copy-offer-btn" class="btn btn-secondary btn-xs" style="margin-top:0.35rem;">📋 ${es ? "Copiar resumen" : "Copy summary"}</button>
         ` : ""}
@@ -1506,25 +1508,14 @@ function renderApp() {
   if (simForm) {
     simForm.onsubmit = async (e) => {
       e.preventDefault();
-      const chg = Number(document.getElementById("sim-pct").value || 0);
-      const bonus = Number(document.getElementById("sim-bonus").value || 0);
-      const customIrpf = document.getElementById("sim-irpf").value;
-      if (state.isDemo) {
-        const baseGross = Number(state.summary.projected_annual_gross || 0);
-        const simGross = baseGross * (1 + chg / 100) + bonus;
-        const rate = customIrpf ? Number(customIrpf) / 100 : Number(state.summary.effective_irpf_rate || 20) / 100;
-        const liab = simGross * rate;
-        state.simResult = {
-          simulated_annual_gross: simGross.toFixed(2),
-          simulated_irpf_liability: liab.toFixed(2),
-          simulated_renta_delta: (Number(state.summary.projected_annual_irpf_withheld || 0) - liab).toFixed(2),
-          delta_annual_net: ((simGross - baseGross) * (1 - rate)).toFixed(2),
-        };
-        render(); return;
-      }
+      const chg = document.getElementById("sim-pct").value || "0";
+      const bonus = document.getElementById("sim-bonus").value || "0";
+      const customIrpf = document.getElementById("sim-irpf").value || "";
+      state.simInput = { pct: chg, bonus, irpf: customIrpf };
+      const simEndpoint = state.isDemo ? "/api/v1/demo/simulate" : "/api/v1/fiscal/simulate";
       await withBusy(e.submitter, es ? "Simulando…" : "Simulating…", async () => {
         try {
-          const res = await api("/api/v1/fiscal/simulate", {
+          const res = await api(simEndpoint, {
             method: "POST",
             body: JSON.stringify({
               year: state.year,
@@ -1552,19 +1543,11 @@ function renderApp() {
       e.preventDefault();
       const cur = document.getElementById("off-cur").value;
       const nw = document.getElementById("off-new").value;
-      if (state.isDemo) {
-        const cNet = Number(cur) * 0.72, nNet = Number(nw) * 0.70, pays = state.user.annual_payments || 12;
-        state.offerResult = {
-          current_monthly_net: (cNet / pays).toFixed(2),
-          offer_monthly_net: (nNet / pays).toFixed(2),
-          monthly_net_delta: ((nNet - cNet) / pays).toFixed(2),
-          offer_effective_irpf_pct: "23.50",
-        };
-        render(); return;
-      }
+      state.offerInput = { cur, nw };
+      const offerEndpoint = state.isDemo ? "/api/v1/demo/compare-offer" : "/api/v1/fiscal/compare-offer";
       await withBusy(e.submitter, es ? "Comparando…" : "Comparing…", async () => {
         try {
-          const res = await api("/api/v1/fiscal/compare-offer", {
+          const res = await api(offerEndpoint, {
             method: "POST",
             body: JSON.stringify({ current_annual_gross: cur, offer_annual_gross: nw }),
           });
@@ -1577,7 +1560,7 @@ function renderApp() {
   if (copyOfferBtn && state.offerResult) {
     copyOfferBtn.onclick = () =>
       copyText(
-        `Comparativa Oferta — Neto/mes actual: ${eur(state.offerResult.current_monthly_net)} → Oferta: ${eur(state.offerResult.offer_monthly_net)} (+${eur(state.offerResult.monthly_net_delta)}/mes, IRPF efectivo ${pct(state.offerResult.offer_effective_irpf_pct)})`,
+        `Comparativa Oferta — Neto/mes actual: ${eur(state.offerResult.current_monthly_net)} → Oferta: ${eur(state.offerResult.offer_monthly_net)} (${num(state.offerResult.monthly_net_delta) >= 0 ? "+" : ""}${eur(state.offerResult.monthly_net_delta)}/mes, IRPF efectivo ${pct(state.offerResult.offer_effective_rate)})`,
         es ? "Comparativa de oferta copiada." : "Offer comparison copied.",
       );
   }

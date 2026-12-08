@@ -61,6 +61,7 @@ from src.engine import (
 )
 from src.mailer import EmailDeliveryError, EmailService
 from src.models import (
+    FiscalSummary,
     PayrollCreate,
     PayrollRead,
     PayrollUpdate,
@@ -939,6 +940,31 @@ def create_app() -> FastAPI:
                 "daily_breakdown": oncall_audit.daily_breakdown,
             },
         }
+
+    @app.post("/api/v1/demo/compare-offer")
+    def demo_compare_offer(payload: OfferCompareRequest) -> dict[str, Any]:
+        return {
+            "comparison": compare_new_job_offer(
+                current_annual_gross=payload.current_annual_gross,
+                offer_annual_gross=payload.offer_annual_gross,
+                annual_payments=12,
+                autonomous_region="Madrid",
+                is_beckham_regime=False,
+                dependents_count=0,
+            )
+        }
+
+    @app.post("/api/v1/demo/simulate")
+    def demo_simulate(payload: SimulateRequest) -> dict[str, Any]:
+        demo_data = demo_sandbox(year=payload.year)
+        summary = FiscalSummary.model_validate(demo_data["summary"])
+        res = simulate_what_if_scenario(
+            summary,
+            salary_change_pct=payload.salary_change_pct,
+            extra_bonus_eur=payload.extra_bonus_eur,
+            custom_irpf_rate_pct=payload.custom_irpf_rate_pct,
+        )
+        return {"simulation": res.model_dump(mode="json")}
 
     # ==========================================================================
     # Payrolls (CRUD + Bulk PDF Upload)

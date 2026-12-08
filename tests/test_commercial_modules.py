@@ -868,10 +868,24 @@ def test_oauth_magic_link_sample_csv_and_pwa_icons(
     assert r_csv.status_code == 200
     assert r_csv.json()["imported_count"] == 2
 
-    # 8. On-call audit returns daily_breakdown
+    # 8. On-call audit returns daily_breakdown & demo simulator/offer endpoints use real LIRPF
     r_demo = client.get("/api/v1/demo")
     assert r_demo.status_code == 200
     assert len(r_demo.json()["oncall_audit"]["daily_breakdown"]) > 0
+
+    r_demo_offer = client.post(
+        "/api/v1/demo/compare-offer",
+        json={"current_annual_gross": "51360", "offer_annual_gross": "150000"},
+    )
+    assert r_demo_offer.status_code == 200
+    assert 30.0 < float(r_demo_offer.json()["comparison"]["offer_effective_rate"]) < 45.0
+
+    r_demo_sim = client.post(
+        "/api/v1/demo/simulate",
+        json={"year": 2026, "salary_change_pct": "10", "extra_bonus_eur": "3000"},
+    )
+    assert r_demo_sim.status_code == 200
+    assert float(r_demo_sim.json()["simulation"]["simulated_annual_gross"]) > 55000.0
 
     dbm.dispose()
     get_settings.cache_clear()
