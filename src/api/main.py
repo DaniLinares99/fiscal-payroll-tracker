@@ -41,6 +41,7 @@ from src.api.deps import (
     get_admin_repo,
     get_auth_context,
     get_feature_gate,
+    get_holiday_repo,
     get_oncall_repo,
     get_payroll_repo,
     get_pension_repo,
@@ -58,6 +59,13 @@ from src.engine import (
     compare_new_job_offer,
     compute_fiscal_summary,
     simulate_what_if_scenario,
+)
+from src.holidays import (
+    LocalHolidayInput,
+    LocalHolidayRepository,
+    build_calendar_summary,
+    export_holidays_ics,
+    get_holidays_for_region,
 )
 from src.mailer import EmailDeliveryError, EmailService
 from src.models import (
@@ -111,6 +119,11 @@ from src.security import (
 
 class TokenRequest(BaseModel):
     token: str = Field(min_length=10, max_length=2048)
+
+
+class LocalHolidaysUpdateRequest(BaseModel):
+    year: int = Field(ge=2020, le=2100)
+    holidays: list[LocalHolidayInput] = Field(default_factory=list, max_length=2)
 
 
 class EmailOnlyRequest(BaseModel):
@@ -966,6 +979,31 @@ def create_app() -> FastAPI:
         )
         return {"simulation": res.model_dump(mode="json")}
 
+    @app.get("/api/v1/demo/holidays")
+    def demo_holidays(
+        year: int = Query(default=2026, ge=2020, le=2100),
+        region: str = Query(default="Madrid", max_length=64),
+    ) -> dict[str, Any]:
+        return {
+            "calendar": build_calendar_summary(year, autonomous_region=region),
+            "local_holidays": [],
+        }
+
+    @app.get("/api/v1/demo/holidays.ics")
+    def demo_holidays_ics(
+        year: int = Query(default=2026, ge=2020, le=2100),
+        region: str = Query(default="Madrid", max_length=64),
+    ) -> Response:
+        items = get_holidays_for_region(year, autonomous_region=region)
+        ics_bytes = export_holidays_ics(year, region, items)
+        return Response(
+            content=ics_bytes,
+            media_type="text/calendar; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="calendario_laboral_{year}.ics"'
+            },
+        )
+
     # ==========================================================================
     # Payrolls (CRUD + Bulk PDF Upload)
     # ==========================================================================
@@ -1277,17 +1315,20 @@ def create_app() -> FastAPI:
         payroll_repo: PayrollRepository = Depends(get_payroll_repo),
         pension_repo: PensionRepository = Depends(get_pension_repo),
         oncall_repo: OnCallRepository = Depends(get_oncall_repo),
+        holiday_repo: LocalHolidayRepository = Depends(get_holiday_repo),
     ) -> Response:
         payrolls = payroll_repo.list_for_user(ctx.user.user_id)
         pensions = pension_repo.list_for_user(ctx.user.user_id)
         oncall_cfg = oncall_repo.get_or_default_config(ctx.user.user_id)
         shifts = oncall_repo.list_shifts(ctx.user.user_id)
         callouts = oncall_repo.list_callouts(ctx.user.user_id)
+        local_holidays = holiday_repo.list_all(ctx.user.user_id)
         bundle = {
             "exported_at_utc": datetime.now(UTC).isoformat(),
             "profile": ctx.user.model_dump(mode="json"),
             "payrolls": [p.model_dump(mode="json") for p in payrolls],
             "pensions": [c.model_dump(mode="json") for c in pensions],
+            "local_holidays": [h.model_dump(mode="json") for h in local_holidays],
             "oncall": {
                 "config": oncall_cfg.model_dump(mode="json"),
                 "shifts": [s.model_dump(mode="json") for s in shifts],
@@ -1407,11 +1448,13 @@ def create_app() -> FastAPI:
         ctx: AuthContext = Depends(get_auth_context),
         oncall_repo: OnCallRepository = Depends(get_oncall_repo),
         payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        holiday_repo: LocalHolidayRepository = Depends(get_holiday_repo),
     ) -> dict[str, Any]:
         cfg = oncall_repo.get_or_default_config(ctx.user.user_id)
         shifts = oncall_repo.list_shifts(ctx.user.user_id)
         callouts = oncall_repo.list_callouts(ctx.user.user_id)
         payrolls = payroll_repo.list_for_user(ctx.user.user_id)
+        local_items = holiday_repo.list_for_year(ctx.user.user_id, year)
         audit = compute_monthly_oncall_audit(
             year=year,
             month=month,
@@ -1420,6 +1463,7 @@ def create_app() -> FastAPI:
             callouts=callouts,
             payrolls=payrolls,
             autonomous_region=ctx.user.autonomous_region,
+            local_holidays=[(item.holiday_date, item.name) for item in local_items],
         )
         return {
             "audit": {
@@ -1438,6 +1482,67 @@ def create_app() -> FastAPI:
                 "daily_breakdown": audit.daily_breakdown,
             }
         }
+
+    # ==========================================================================
+    # Labor Calendar (BOE 2026-2027 across 19 CCAA + 2 Optional Local Holidays)
+    # ==========================================================================
+    @app.get("/api/v1/calendar/holidays")
+    def get_calendar_holidays(
+        year: int = Query(default=2026, ge=2020, le=2100),
+        ctx: AuthContext = Depends(get_auth_context),
+        holiday_repo: LocalHolidayRepository = Depends(get_holiday_repo),
+    ) -> dict[str, Any]:
+        local_items = holiday_repo.list_for_year(ctx.user.user_id, year)
+        summary = build_calendar_summary(
+            year,
+            autonomous_region=ctx.user.autonomous_region,
+            local_holidays=[(item.holiday_date, item.name) for item in local_items],
+        )
+        return {
+            "calendar": summary,
+            "local_holidays": [item.model_dump(mode="json") for item in local_items],
+        }
+
+    @app.put("/api/v1/calendar/local-holidays")
+    def save_local_holidays(
+        payload: LocalHolidaysUpdateRequest,
+        ctx: AuthContext = Depends(get_auth_context),
+        holiday_repo: LocalHolidayRepository = Depends(get_holiday_repo),
+    ) -> dict[str, Any]:
+        try:
+            saved = holiday_repo.replace_for_year(ctx.user.user_id, payload.year, payload.holidays)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        summary = build_calendar_summary(
+            payload.year,
+            autonomous_region=ctx.user.autonomous_region,
+            local_holidays=[(item.holiday_date, item.name) for item in saved],
+        )
+        return {
+            "calendar": summary,
+            "local_holidays": [item.model_dump(mode="json") for item in saved],
+        }
+
+    @app.get("/api/v1/calendar/holidays.ics")
+    def download_calendar_ics(
+        year: int = Query(default=2026, ge=2020, le=2100),
+        ctx: AuthContext = Depends(get_auth_context),
+        holiday_repo: LocalHolidayRepository = Depends(get_holiday_repo),
+    ) -> Response:
+        local_items = holiday_repo.list_for_year(ctx.user.user_id, year)
+        items = get_holidays_for_region(
+            year,
+            autonomous_region=ctx.user.autonomous_region,
+            local_holidays=[(item.holiday_date, item.name) for item in local_items],
+        )
+        ics_bytes = export_holidays_ics(year, ctx.user.autonomous_region, items)
+        return Response(
+            content=ics_bytes,
+            media_type="text/calendar; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="calendario_laboral_{year}.ics"'
+            },
+        )
 
     # ==========================================================================
     # Pension Contributions

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from src.database import DatabaseManager
+from src.holidays import get_holiday_map
 from src.models import OnCallCallout, OnCallRateConfig, OnCallShift, PayrollRead
 from src.security import TenantAccessError
 
@@ -28,56 +29,9 @@ def _q(val: Decimal) -> Decimal:
     return val.quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
 
 
-def _easter_sunday(year: int) -> date:
-    """Compute Gregorian Easter Sunday using Meeus/Jones/Butcher algorithm."""
-    a = year % 19
-    b = year // 100
-    c = year % 100
-    d = b // 4
-    e = b % 4
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i = c // 4
-    k = c % 4
-    l = (32 + 2 * e + 2 * i - h - k) % 7  # noqa: E741
-    m = (a + 11 * h + 22 * l) // 451
-    month = (h + l - 7 * m + 114) // 31
-    day = ((h + l - 7 * m + 114) % 31) + 1
-    return date(year, month, day)
-
-
 def spanish_holidays_for_year(year: int, autonomous_region: str = "Madrid") -> set[date]:
-    """Return Spanish national + key regional public holidays for a given year."""
-    easter = _easter_sunday(year)
-    holidays: set[date] = {
-        date(year, 1, 1),  # Año Nuevo
-        date(year, 1, 6),  # Reyes
-        easter - timedelta(days=2),  # Viernes Santo
-        date(year, 5, 1),  # Día del Trabajo
-        date(year, 8, 15),  # Asunción
-        date(year, 10, 12),  # Fiesta Nacional
-        date(year, 11, 1),  # Todos los Santos
-        date(year, 12, 6),  # Constitución
-        date(year, 12, 8),  # Inmaculada
-        date(year, 12, 25),  # Navidad
-    }
-    region = autonomous_region.lower()
-    if "madrid" in region:
-        holidays.update({easter - timedelta(days=3), date(year, 5, 2)})
-    elif "catalu" in region:
-        holidays.update(
-            {easter + timedelta(days=1), date(year, 6, 24), date(year, 9, 11), date(year, 12, 26)}
-        )
-    elif "andaluc" in region:
-        holidays.update({easter - timedelta(days=3), date(year, 2, 28)})
-    elif "valenc" in region:
-        holidays.update({date(year, 3, 19), easter + timedelta(days=1), date(year, 10, 9)})
-    elif "galicia" in region:
-        holidays.update({easter - timedelta(days=3), date(year, 5, 17), date(year, 7, 25)})
-    else:
-        holidays.add(easter - timedelta(days=3))
-    return holidays
+    """Return Spanish national + official regional public holidays (BOE 2026/2027) for a year."""
+    return set(get_holiday_map(year, autonomous_region=autonomous_region).keys())
 
 
 def is_special_holiday(day: date) -> bool:
@@ -292,10 +246,14 @@ def compute_monthly_oncall_audit(
     callouts: Sequence[CalloutReadSchema],
     payrolls: Sequence[PayrollRead],
     autonomous_region: str = "Madrid",
+    local_holidays: Sequence[tuple[date, str]] = (),
 ) -> MonthlyOnCallAudit:
     """Calculate exact standby + overtime accruals and reconcile against payslip variables."""
     hourly_rate = config.base_annual_salary / config.annual_convention_hours
-    holidays = spanish_holidays_for_year(year, autonomous_region)
+    holiday_map = get_holiday_map(
+        year, autonomous_region=autonomous_region, extra_holidays=local_holidays
+    )
+    holidays = set(holiday_map.keys())
 
     standby_dates: set[date] = set()
     standby_hours_by_day: dict[date, Decimal] = {}
@@ -374,7 +332,9 @@ def compute_monthly_oncall_audit(
     for day in all_days:
         if is_special_holiday(day):
             day_type = "Festivo Especial"
-        elif day in holidays or day.weekday() == 6:
+        elif day in holiday_map:
+            day_type = f"Festivo · {holiday_map[day]}"
+        elif day.weekday() == 6:
             day_type = "Dom / Festivo"
         elif day.weekday() == 5:
             day_type = "Sábado"

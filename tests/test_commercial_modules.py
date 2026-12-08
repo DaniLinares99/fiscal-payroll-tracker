@@ -890,3 +890,162 @@ def test_oauth_magic_link_sample_csv_and_pwa_icons(
     dbm.dispose()
     get_settings.cache_clear()
     deps.get_db_manager.cache_clear()
+
+
+def test_boe_calendar_2026_2027_oncall_holidays_and_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.holidays import CANONICAL_REGIONS, get_holidays_for_region
+
+    # 1. Verify BOE 2026 & 2027 exact regional holiday counts and dates across all 19 CCAA
+    non_state_regions = [r for r in CANONICAL_REGIONS if r != "Estatal (Referencia)"]
+    assert len(non_state_regions) == 19
+    for year in (2026, 2027):
+        for region in non_state_regions:
+            hols = get_holidays_for_region(year, region)
+            expected = 11 if region == "Canarias" else 12
+            assert len(hols) == expected, f"{year} {region} returned {len(hols)}"
+
+    mad_2026 = {h.date for h in get_holidays_for_region(2026, "Madrid")}
+    assert {date(2026, 5, 2), date(2026, 11, 2), date(2026, 12, 7)}.issubset(mad_2026)
+
+    cat_2026 = {h.date for h in get_holidays_for_region(2026, "Cataluña")}
+    assert {date(2026, 4, 6), date(2026, 9, 11), date(2026, 12, 26)}.issubset(cat_2026)
+    assert date(2026, 4, 2) not in cat_2026
+
+    gal_2026 = {h.date for h in get_holidays_for_region(2026, "Galicia")}
+    assert {date(2026, 3, 19), date(2026, 6, 24), date(2026, 7, 25)}.issubset(gal_2026)
+
+    mad_2027 = {h.date for h in get_holidays_for_region(2027, "Madrid")}
+    assert {date(2027, 3, 19), date(2027, 3, 25), date(2027, 8, 16)}.issubset(mad_2027)
+    assert date(2027, 5, 3) not in mad_2027
+
+    and_2027 = {h.date for h in get_holidays_for_region(2027, "Andalucía")}
+    assert date(2027, 3, 1) in and_2027
+    ext_2027 = {h.date for h in get_holidays_for_region(2027, "Extremadura")}
+    assert date(2027, 10, 11) in ext_2027
+    pv_2027 = {h.date for h in get_holidays_for_region(2027, "País Vasco (Régimen Foral — ref.)")}
+    assert date(2027, 10, 7) in pv_2027
+
+    # 2. On-Call audit bills Madrid May 2 regional holiday & May 15 local holiday at holiday rate
+    uid = uuid4()
+    cfg = RateConfigSchema(
+        standby_billing_mode="daily",
+        standby_weekday_rate=Decimal("30.00"),
+        standby_saturday_rate=Decimal("45.00"),
+        standby_sunday_holiday_rate=Decimal("60.00"),
+    )
+    sh_may2 = ShiftReadSchema(
+        id=uuid4(),
+        user_id=uid,
+        starts_at=datetime(2026, 5, 2, 8, 0, tzinfo=UTC),
+        ends_at=datetime(2026, 5, 2, 20, 0, tzinfo=UTC),
+        shift_type="standby",
+        source="manual",
+        external_uid="",
+        notes="",
+    )
+    sh_may15 = ShiftReadSchema(
+        id=uuid4(),
+        user_id=uid,
+        starts_at=datetime(2026, 5, 15, 8, 0, tzinfo=UTC),
+        ends_at=datetime(2026, 5, 15, 20, 0, tzinfo=UTC),
+        shift_type="standby",
+        source="manual",
+        external_uid="",
+        notes="",
+    )
+    audit = compute_monthly_oncall_audit(
+        year=2026,
+        month=5,
+        config=cfg,
+        shifts=[sh_may2, sh_may15],
+        callouts=[],
+        payrolls=[],
+        autonomous_region="Madrid",
+        local_holidays=[(date(2026, 5, 15), "San Isidro")],
+    )
+    assert audit.theoretical_standby_eur == Decimal("120.00")
+    assert any("Madrid" in d["day_type"] for d in audit.daily_breakdown)
+    assert any("San Isidro" in d["day_type"] for d in audit.daily_breakdown)
+
+    # 3. API E2E for Demo Calendar, Authenticated Local Holidays (max 2) & .ics export
+    db_file = tmp_path / "calendar.db"
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-calendar-secret-key-at-least-32-bytes!!")
+    monkeypatch.setenv("REQUIRE_EMAIL_VERIFICATION", "false")
+
+    from src.api import deps
+    from src.config import get_settings
+
+    get_settings.cache_clear()
+    deps.get_db_manager.cache_clear()
+    client = TestClient(create_app())
+
+    r_demo_cal = client.get("/api/v1/demo/holidays?year=2027&region=Madrid")
+    assert r_demo_cal.status_code == 200
+    assert r_demo_cal.json()["calendar"]["boe_reference"] == "BOE-A-2026-21254"
+    assert r_demo_cal.json()["calendar"]["total_holidays"] == 12
+
+    r_demo_ics = client.get("/api/v1/demo/holidays.ics?year=2027&region=Madrid")
+    assert r_demo_ics.status_code == 200
+    assert "BEGIN:VCALENDAR" in r_demo_ics.text
+
+    r_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "cal@empresa.es",
+            "password": "StrongPassword123!",
+            "full_name": "Calendar User",
+            "nif": "12345678Z",
+            "annual_payments": 12,
+            "autonomous_region": "Madrid",
+        },
+    )
+    assert r_reg.status_code == 200
+
+    r_put = client.put(
+        "/api/v1/calendar/local-holidays",
+        json={
+            "year": 2026,
+            "holidays": [
+                {"holiday_date": "2026-05-15", "name": "San Isidro"},
+                {"holiday_date": "2026-11-09", "name": "La Almudena"},
+            ],
+        },
+    )
+    assert r_put.status_code == 200
+    assert r_put.json()["calendar"]["total_holidays"] == 14
+    assert len(r_put.json()["local_holidays"]) == 2
+
+    # Reject wrong year or >2 holidays
+    r_bad_yr = client.put(
+        "/api/v1/calendar/local-holidays",
+        json={"year": 2026, "holidays": [{"holiday_date": "2027-05-15", "name": "Wrong Year"}]},
+    )
+    assert r_bad_yr.status_code == 400
+    r_bad_cnt = client.put(
+        "/api/v1/calendar/local-holidays",
+        json={
+            "year": 2026,
+            "holidays": [
+                {"holiday_date": "2026-05-15", "name": "H1"},
+                {"holiday_date": "2026-11-09", "name": "H2"},
+                {"holiday_date": "2026-06-10", "name": "H3"},
+            ],
+        },
+    )
+    assert r_bad_cnt.status_code == 422
+
+    r_cal = client.get("/api/v1/calendar/holidays?year=2026")
+    assert r_cal.status_code == 200
+    assert r_cal.json()["calendar"]["boe_reference"] == "BOE-A-2025-21667"
+
+    r_ics = client.get("/api/v1/calendar/holidays.ics?year=2026")
+    assert r_ics.status_code == 200
+    assert "San Isidro" in r_ics.text
+
+    deps.get_db_manager().dispose()
+    get_settings.cache_clear()
+    deps.get_db_manager.cache_clear()

@@ -17,6 +17,7 @@ from src.database import (
     PayrollRepository,
     UserRepository,
 )
+from src.holidays import LocalHolidayRepository
 from src.models import UserProfileRead
 from src.oncall import OnCallRepository
 from src.pensions import PensionRepository
@@ -56,6 +57,10 @@ def get_oncall_repo() -> OnCallRepository:
 
 def get_pension_repo() -> PensionRepository:
     return PensionRepository(get_db_manager())
+
+
+def get_holiday_repo() -> LocalHolidayRepository:
+    return LocalHolidayRepository(get_db_manager())
 
 
 def get_feature_gate() -> FeatureGate:

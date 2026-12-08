@@ -46,6 +46,10 @@ const state = {
   oncallShifts: [],
   oncallCallouts: [],
   oncallAudit: null,
+  calendarData: null,
+  calendarLocal: [],
+  calendarYear: new Date().getFullYear(),
+  demoCalendarRegion: "Madrid",
   yearlyHistory: [],
   adminData: null,
   adminSearch: "",
@@ -222,9 +226,21 @@ function togglePrivacy() {
   render();
 }
 
+async function loadCalendar() {
+  const url = state.isDemo
+    ? `/api/v1/demo/holidays?year=${state.calendarYear}&region=${encodeURIComponent(state.demoCalendarRegion)}`
+    : `/api/v1/calendar/holidays?year=${state.calendarYear}`;
+  const res = await api(url);
+  state.calendarData = res.calendar || null;
+  state.calendarLocal = res.local_holidays || [];
+}
+
 async function loadWorkspace() {
   if (state.isDemo) {
-    const d = await api(`/api/v1/demo?year=${state.year}`);
+    const [d] = await Promise.all([
+      api(`/api/v1/demo?year=${state.year}`),
+      loadCalendar().catch(() => {}),
+    ]);
     state.user = d.user;
     state.payrolls = d.payrolls;
     state.summary = d.summary;
@@ -242,6 +258,7 @@ async function loadWorkspace() {
     api("/api/v1/oncall/config"),
     api("/api/v1/oncall/shifts"),
     api(`/api/v1/oncall/audit?year=${state.year}&month=${state.oncallMonth}`),
+    loadCalendar().catch(() => {}),
   ]);
   state.user = me.user;
   state.summary = sum.summary;
@@ -879,7 +896,7 @@ function renderOncallView(es) {
     <div class="panel">
       <h3>📆 ${es ? "Desglose Día a Día" : "Day-by-Day Breakdown"} (${mNames[state.oncallMonth - 1]} ${state.year})</h3>
       <div class="table-wrap"><table><thead><tr><th>${es ? "Fecha" : "Date"}</th><th>${es ? "Tipo día" : "Day type"}</th><th>${es ? "Horas Guardia" : "Standby h"}</th><th>${es ? "Importe Guardia" : "Standby €"}</th><th>${es ? "Horas Extra" : "OT h"}</th><th>${es ? "Importe Extra" : "OT €"}</th></tr></thead><tbody>
-        ${breakdown.map((d) => `<tr><td>${esc(d.date)}</td><td><span class="${d.day_type.includes("Especial") ? "badge-err" : d.day_type.includes("Dom") || d.day_type.includes("Sáb") ? "badge-warn" : "badge-muted"}">${esc(d.day_type)}</span></td><td>${Number(d.standby_hours).toFixed(2).replace(".", ",")} h</td><td class="sensitive">${eur(d.standby_eur)}</td><td>${Number(d.overtime_hours).toFixed(2).replace(".", ",")} h</td><td class="sensitive">${eur(d.overtime_eur)}</td></tr>`).join("")}
+        ${breakdown.map((d) => `<tr><td>${esc(d.date)}</td><td><span class="${d.day_type.includes("Especial") ? "badge-err" : d.day_type.startsWith("Festivo") || d.day_type.includes("Dom") || d.day_type.includes("Sáb") ? "badge-warn" : "badge-muted"}">${esc(d.day_type)}</span></td><td>${Number(d.standby_hours).toFixed(2).replace(".", ",")} h</td><td class="sensitive">${eur(d.standby_eur)}</td><td>${Number(d.overtime_hours).toFixed(2).replace(".", ",")} h</td><td class="sensitive">${eur(d.overtime_eur)}</td></tr>`).join("")}
       </tbody></table></div>
     </div>` : ""}
 
@@ -954,6 +971,107 @@ function renderOncallView(es) {
         ` : `<p style="color:var(--muted);font-size:0.86rem;">${es ? "Todavía no hay turnos ni horas extra registradas." : "No shifts or overtime entries logged yet."}</p>`}
       </div>
     ` : ""}`;
+}
+
+function renderCalendarView(es) {
+  const cal = state.calendarData;
+  if (!cal) {
+    return `<div class="panel"><p style="color:var(--muted);">${es ? "Cargando calendario laboral…" : "Loading labor calendar…"}</p></div>`;
+  }
+  const mNames = es ? MONTHS_ES : MONTHS_EN;
+  const icsUrl = state.isDemo
+    ? `/api/v1/demo/holidays.ics?year=${cal.year}&region=${encodeURIComponent(cal.region)}`
+    : `/api/v1/calendar/holidays.ics?year=${cal.year}`;
+  const next = cal.next_holiday;
+  const loc1 = state.calendarLocal[0] || { holiday_date: "", name: "" };
+  const loc2 = state.calendarLocal[1] || { holiday_date: "", name: "" };
+  const scopeBadge = (sc) => {
+    if (sc === "national") return `<span class="badge-ok">${es ? "Nacional" : "National"}</span>`;
+    if (sc === "regional") return `<span class="badge-info">${es ? "Autonómico" : "Regional"}</span>`;
+    return `<span class="badge-warn">${es ? "Local" : "Local"}</span>`;
+  };
+  const bridgeBadge = (bt) => {
+    if (bt === "long_weekend") return `<span class="badge-ok">${es ? "Fin de sem. largo" : "Long weekend"}</span>`;
+    if (bt === "bridge") return `<span class="badge-info">${es ? "Posible puente" : "Bridge option"}</span>`;
+    return `<span style="color:var(--muted);font-size:0.8rem;">—</span>`;
+  };
+
+  return `
+    <div class="panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.9rem;">
+        <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+          <h3 style="margin-bottom:0;">📅 ${es ? "Calendario Laboral" : "Labor Calendar"} · ${esc(cal.region)} (${cal.year})</h3>
+          <span class="badge-muted">${esc(cal.boe_reference)}</span>
+        </div>
+        <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+          ${state.isDemo ? `
+            <select id="cal-region-sel" class="year-select" style="width:auto;min-width:170px;margin-top:0;" aria-label="${es ? "Comunidad Autónoma" : "Autonomous Region"}">
+              ${REGIONS.map((r) => `<option value="${esc(r)}" ${r === state.demoCalendarRegion ? "selected" : ""}>${esc(r)}</option>`).join("")}
+            </select>
+          ` : ""}
+          <select id="cal-year-sel" class="year-select" style="width:auto;min-width:96px;margin-top:0;" aria-label="${es ? "Año calendario" : "Calendar year"}">
+            ${[2025, 2026, 2027].map((y) => `<option value="${y}" ${y === state.calendarYear ? "selected" : ""}>${y}</option>`).join("")}
+          </select>
+          <a class="btn btn-secondary btn-sm" href="${icsUrl}">⬇️ ${es ? "Descargar .ics" : "Download .ics"}</a>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">${es ? "Próximo festivo" : "Next Holiday"}</div>
+          <div class="kpi-val" style="font-size:1.1rem;">${next ? esc(next.name) : (es ? "Sin pendientes" : "None left")}</div>
+          <div class="kpi-sub">${next ? `${next.date} · ${next.days_until === 0 ? (es ? "¡Hoy!" : "Today!") : (es ? `En ${next.days_until} días` : `In ${next.days_until} days`)}` : (es ? "Ejercicio completado" : "Year completed")}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">${es ? "Festivos BOE / Total" : "Holidays Total"}</div>
+          <div class="kpi-val">${cal.total_holidays}</div>
+          <div class="kpi-sub">${cal.remaining_holidays} ${es ? "restantes en" : "remaining in"} ${cal.year}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">${es ? `Días laborables (${mNames[(cal.active_month || 1) - 1]})` : `Working days (${mNames[(cal.active_month || 1) - 1]})`}</div>
+          <div class="kpi-val">${cal.working_days_current_month}</div>
+          <div class="kpi-sub">${cal.working_days_year} ${es ? "laborables en" : "business days in"} ${cal.year}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">${es ? "Puentes y fines largos" : "Long Weekends & Bridges"}</div>
+          <div class="kpi-val">${cal.bridges_count}</div>
+          <div class="kpi-sub">${es ? "Conectados al Auditor de Guardias" : "Synced with On-Call Auditor"}</div>
+        </div>
+      </div>
+
+      ${cal.is_canarias_insular_note ? `<div class="alert alert-ok" style="margin-top:0.85rem;margin-bottom:0;">🏝️ ${es ? "En Canarias, el 12.º festivo corresponde a la festividad propia de cada isla: puedes añadirla aquí como festivo local para que cuente en tus guardias." : "In the Canary Islands, the 12th official holiday depends on your specific island: add it below as a local holiday to sync it with your on-call rates."}</div>` : ""}
+    </div>
+
+    <div class="grid-2">
+      <div class="panel" style="margin-bottom:0;">
+        <h3>🗓️ ${es ? "Relación de Festivos Oficiales" : "Official Public Holidays"} (${cal.year})</h3>
+        <div class="table-wrap"><table><thead><tr><th>${es ? "Fecha" : "Date"}</th><th>${es ? "Día" : "Day"}</th><th>${es ? "Festivo" : "Holiday"}</th><th>${es ? "Ámbito" : "Scope"}</th><th>${es ? "Descanso" : "Break"}</th></tr></thead><tbody>
+          ${(cal.holidays || []).map((h) => `<tr><td><strong>${esc(h.date)}</strong></td><td>${esc(es ? h.weekday_label_es : h.weekday_label_en)}</td><td>${esc(h.name)}</td><td>${scopeBadge(h.scope)}</td><td>${bridgeBadge(h.bridge_type)}</td></tr>`).join("")}
+        </tbody></table></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:0;">
+        <h3>🏙️ ${es ? "Tus 2 Festivos Locales (Opcionales)" : "Your 2 Local Holidays (Optional)"}</h3>
+        <div class="alert alert-ok" style="font-size:0.85rem;line-height:1.5;margin-bottom:1rem;">
+          ${es
+            ? "En España, el <strong>Estatuto de los Trabajadores (Art. 37.2)</strong> fija <strong>14 festivos laborales al año</strong>: <strong>12</strong> los establece el BOE a nivel nacional y autonómico (ya cargados automáticamente según tu CCAA) y los <strong>2 restantes son festivos locales</strong> fijados por cada Ayuntamiento. Como existen más de 8.100 municipios, puedes añadir aquí tus 2 festivos locales para que tu calendario y el <strong>Auditor de Guardias</strong> los tarifen automáticamente como festivo."
+            : "Under Spanish labor law (<strong>Estatuto de los Trabajadores, Art. 37.2</strong>), employees get <strong>14 public holidays per year</strong>: <strong>12</strong> are set at national &amp; regional (CCAA) level by the BOE (loaded automatically above), and the remaining <strong>2 are local holidays</strong> set by each municipality (>8,100 in Spain). Add your 2 optional local holidays here so both this calendar and the <strong>On-Call Auditor</strong> apply holiday rates automatically."}
+        </div>
+        ${!state.isDemo ? `
+          <form id="local-holidays-form">
+            <div class="field-row">
+              <div class="field"><label>${es ? "Festivo local 1 · Fecha" : "Local holiday 1 · Date"}</label><input id="loc1-date" type="date" min="${state.calendarYear}-01-01" max="${state.calendarYear}-12-31" value="${esc(loc1.holiday_date || "")}"/></div>
+              <div class="field"><label>${es ? "Nombre (ej. San Isidro)" : "Name (e.g. Patron Saint)"}</label><input id="loc1-name" maxlength="120" placeholder="${es ? "Ej. San Isidro / Fiesta local" : "e.g. Local holiday"}" value="${esc(loc1.name || "")}"/></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label>${es ? "Festivo local 2 · Fecha" : "Local holiday 2 · Date"}</label><input id="loc2-date" type="date" min="${state.calendarYear}-01-01" max="${state.calendarYear}-12-31" value="${esc(loc2.holiday_date || "")}"/></div>
+              <div class="field"><label>${es ? "Nombre (ej. La Almudena)" : "Name (e.g. City Day)"}</label><input id="loc2-name" maxlength="120" placeholder="${es ? "Ej. La Almudena / Fiesta local" : "e.g. City holiday"}" value="${esc(loc2.name || "")}"/></div>
+            </div>
+            <button class="btn btn-primary btn-sm" type="submit">💾 ${es ? "Guardar festivos locales" : "Save local holidays"}</button>
+          </form>
+        ` : `<p style="color:var(--muted);font-size:0.86rem;">${es ? "Inicia sesión para guardar tus 2 festivos locales en tu perfil y sincronizarlos con el Auditor de Guardias." : "Sign in to save your 2 municipal holidays and sync them with the On-Call Auditor."}</p>`}
+      </div>
+    </div>`;
 }
 
 function renderPensionsView(es) {
@@ -1333,6 +1451,7 @@ function renderApp() {
   const navs = [
     ["dashboard", "📊", "Dashboard"],
     ["oncall", "⏱️", es ? "Guardias" : "On-Call"],
+    ["calendar", "📅", es ? "Calendario" : "Calendar"],
     ["pensions", "🏦", es ? "Pensiones" : "Pensions"],
     ["payrolls", "📄", es ? "Nóminas" : "Payslips"],
     ["profile", "🛡️", es ? "Seguridad" : "Security"],
@@ -1344,6 +1463,7 @@ function renderApp() {
   let bodyHtml = "";
   if (state.view === "dashboard" && state.summary) bodyHtml = renderDashboardView(es);
   else if (state.view === "oncall") bodyHtml = renderOncallView(es);
+  else if (state.view === "calendar") bodyHtml = renderCalendarView(es);
   else if (state.view === "pensions") bodyHtml = renderPensionsView(es);
   else if (state.view === "payrolls") bodyHtml = renderPayrollsView(es);
   else if (state.view === "admin" && isAdmin) bodyHtml = renderAdminView(es);
@@ -1721,6 +1841,52 @@ function renderApp() {
       } catch (err) { toast(err.message, "err"); }
     });
   });
+
+  // Labor Calendar handlers
+  const calYearSel = document.getElementById("cal-year-sel");
+  if (calYearSel) {
+    calYearSel.onchange = async () => {
+      state.calendarYear = Number(calYearSel.value);
+      await loadCalendar();
+      render();
+    };
+  }
+  const calRegionSel = document.getElementById("cal-region-sel");
+  if (calRegionSel) {
+    calRegionSel.onchange = async () => {
+      state.demoCalendarRegion = calRegionSel.value;
+      await loadCalendar();
+      render();
+    };
+  }
+  const localHolForm = document.getElementById("local-holidays-form");
+  if (localHolForm) {
+    localHolForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const entries = [];
+      for (const idx of [1, 2]) {
+        const dt = document.getElementById(`loc${idx}-date`).value.trim();
+        const nm = document.getElementById(`loc${idx}-name`).value.trim();
+        if (dt && !nm) return toast(es ? `Indica un nombre para el festivo local ${idx}.` : `Provide a name for local holiday ${idx}.`, "warn");
+        if (!dt && nm) return toast(es ? `Indica una fecha para "${nm}".` : `Select a date for "${nm}".`, "warn");
+        if (dt && nm) entries.push({ holiday_date: dt, name: nm });
+      }
+      await withBusy(e.submitter, es ? "Guardando…" : "Saving…", async () => {
+        try {
+          const res = await api("/api/v1/calendar/local-holidays", {
+            method: "PUT",
+            body: JSON.stringify({ year: state.calendarYear, holidays: entries }),
+          });
+          state.calendarData = res.calendar;
+          state.calendarLocal = res.local_holidays;
+          const rAud = await api(`/api/v1/oncall/audit?year=${state.year}&month=${state.oncallMonth}`);
+          state.oncallAudit = rAud.audit;
+          render();
+          toast(es ? "Festivos locales guardados y sincronizados con Guardias." : "Local holidays saved & synced with On-Call.", "ok");
+        } catch (err) { toast(err.message, "err"); }
+      });
+    };
+  }
 
   // Pensions handlers + CSV import
   bindDropzone("pen-csv-drop", "pen-csv-file", "pen-csv-name");

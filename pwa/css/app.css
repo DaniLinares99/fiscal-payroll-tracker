@@ -256,6 +256,7 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
 .detail-item strong { font-size: 0.96rem; }
 
 .badge-ok { background: rgba(16, 185, 129, 0.16); color: var(--emerald-bright); padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
+.badge-info { background: rgba(59, 130, 246, 0.18); color: #93C5FD; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
 .badge-warn { background: rgba(245, 158, 11, 0.18); color: #FCD34D; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
 .badge-err { background: rgba(239, 68, 68, 0.18); color: #FCA5A5; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
 .badge-muted { background: rgba(148, 163, 184, 0.16); color: #CBD5E1; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
@@ -301,9 +302,12 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
   }
   .bottom-nav button {
     background: transparent; border: none; color: var(--muted);
-    font-size: 0.64rem; font-weight: 700; display: flex; flex-direction: column;
-    align-items: center; gap: 0.15rem; padding: 0.3rem 0.1rem; border-radius: 8px; cursor: pointer;
+    font-size: 0.62rem; font-weight: 700; display: flex; flex-direction: column;
+    align-items: center; gap: 0.15rem; padding: 0.3rem 0.08rem; border-radius: 8px; cursor: pointer;
     min-width: 0;
+  }
+  .bottom-nav button span:last-child {
+    max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .bottom-nav button.active { color: var(--emerald-bright); background: rgba(16, 185, 129, 0.12); }
 }

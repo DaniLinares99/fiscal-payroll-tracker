@@ -364,6 +364,29 @@ class UserSubscription(Base):
     )
 
 
+class UserLocalHoliday(Base):
+    """User-configured optional municipality holidays (max 2 per year) for calendar & on-call."""
+
+    __tablename__ = "user_local_holidays"
+    __table_args__ = (
+        UniqueConstraint("user_id", "fiscal_year", "holiday_date", name="uq_user_local_holiday"),
+        Index("idx_local_holidays_user_year", "user_id", "fiscal_year"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    fiscal_year: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    holiday_date: Mapped[date] = mapped_column(Date, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
 # ==============================================================================
 # Pydantic v2 Domain & API Schemas
 # ==============================================================================

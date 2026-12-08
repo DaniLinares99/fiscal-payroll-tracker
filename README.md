@@ -36,7 +36,8 @@ Plataforma **SaaS multi-tenant** para el análisis seguro de **nóminas español
 | **📊 Dashboard** | KPIs YTD y medias mensuales, desglose mensual, donut YTD, comparativa interanual, Semáforo IRPF, Ajuste Modelo 145, simulador «Qué pasa si…» (con copia de resumen), visita guiada interactiva de 5 pasos y tabla mes a mes. |
 | **📄 Nóminas** | Subida masiva drag & drop con `pdfplumber` (Sage, A3Nom, Meta4, Workday…), importación opcional desde Google Drive (`drive.file`), visor rápido modal, edición, borrado, alta manual con cálculo automático, muestra 1-clic e interruptor de Paga Extra. |
 | **🧮 Motor fiscal** | Escala estatal + las 19 autonomías/ciudades autónomas, Ley Beckham, mínimos familiares, retribución flexible (Art. 42), alerta de segundo pagador por CIF y comparador de ofertas con copia de resumen. |
-| **⏱️ Guardias y horas extra** | Tarifa horaria y diaria por día/festivo español, desglose día a día, botón rápido de semana completa (7 días), importación `.ics` con validación, horas extra/intervenciones, conciliación frente a nómina y copia 1-clic de reclamación RRHH. |
+| **⏱️ Guardias y horas extra** | Tarifa horaria y diaria por día y **festivo autonómico BOE / local**, desglose día a día, botón rápido de semana completa (7 días), importación `.ics` con validación, horas extra/intervenciones, conciliación frente a nómina y copia 1-clic de reclamación RRHH. |
+| **📅 Calendario Laboral** | Festivos oficiales BOE (**2026–2027**) para las 19 CCAA, días laborables del mes/año, puentes detectados, **2 festivos locales opcionales** sincronizados con Guardias y exportación `.ics`. |
 | **🏦 Plan de pensiones** | Aportaciones por ejercicio (alta, edición, borrado e importación masiva CSV bancaria drag & drop), límites legales y ahorro fiscal estimado. |
 | **📑 Informes** | PDF con casillas del Modelo 100 y Excel `.xlsx` multi-hoja «listo para la Renta». |
 | **🔐 Seguridad y Acceso** | Acceso con Google OAuth 2.0, Magic Link sin contraseña, Passkeys (WebAuthn) o email/contraseña; cifrado MultiFernet en reposo, índice ciego HMAC para el NIF, sesiones revocables, cookies `HttpOnly`, 2FA TOTP, rate limiting persistente, magic-bytes PDF/`.ics` y RLS forzado. |
@@ -60,7 +61,7 @@ flowchart TB
     subgraph Core["Dominio (src/)"]
         Sec["security.py · crypto.py"]
         Parser["parser.py"]
-        Engine["engine.py · pensions.py · oncall.py"]
+        Engine["engine.py · holidays.py · pensions.py · oncall.py"]
         Report["report.py"]
         Billing["billing.py"]
         DB["database.py · models.py"]
@@ -96,7 +97,7 @@ flowchart TB
 ├── .github/workflows/   # ci.yml (Ruff + Mypy strict + Pytest) · keepalive.yml
 ├── docker/              # Dockerfile (multi-stage, no-root) y docker-compose.yml
 ├── landing/             # Landing SEO estática bilingüe + páginas de privacidad
-├── migrations/          # 001–008: esquema, RGPD, RLS, Beckham, comercial, tarifa horaria, OAuth
+├── migrations/          # 001–009: esquema, RGPD, RLS, Beckham, comercial, OAuth, festivos locales
 ├── pwa/                 # Frontend PWA (index.html, css/, js/, sw.js, manifest, iconos SVG/PNG)
 ├── src/
 │   ├── api/             # FastAPI: main.py (rutas) y deps.py (auth/repos)
@@ -107,6 +108,7 @@ flowchart TB
 │   ├── database.py      # Repositorios multi-tenant
 │   ├── parser.py        # Extractor de nóminas
 │   ├── engine.py        # Motor fiscal
+│   ├── holidays.py      # Calendario laboral BOE (2026-2027) y festivos locales
 │   ├── oncall.py        # Guardias y horas extra
 │   ├── pensions.py      # Plan de pensiones
 │   ├── report.py        # PDF y Excel
