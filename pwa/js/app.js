@@ -258,32 +258,31 @@ async function loadWorkspace() {
     state.demoDeductionsRegion = (d.deductions_catalog && d.deductions_catalog.region) || "Madrid";
     return;
   }
-  const [me, sum, pays, pens, ocCfg, ocSh, ocAud, dedRes] = await Promise.all([
+  const [me, sum, pays, pens] = await Promise.all([
     api("/api/v1/auth/me"),
     api(`/api/v1/fiscal/summary?year=${state.year}`),
     api(`/api/v1/payrolls?year=${state.year}`),
     api(`/api/v1/pensions?year=${state.year}`),
+  ]);
+  const [ocCfg, ocSh, ocAud] = await Promise.all([
     api("/api/v1/oncall/config"),
     api("/api/v1/oncall/shifts"),
     api(`/api/v1/oncall/audit?year=${state.year}&month=${state.oncallMonth}`),
-    api(`/api/v1/deductions?year=${state.year}`).catch(() => null),
     loadCalendar().catch(() => {}),
   ]);
   state.user = me.user;
   state.summary = sum.summary;
   state.pensionSummary = sum.pension_summary;
   state.yearlyHistory = sum.yearly_history || [];
+  state.deductions = sum.deductions || null;
+  state.deductionsBreakdown = sum.deductions_breakdown || null;
+  state.deductionsCatalog = sum.deductions_catalog || null;
   state.payrolls = pays.items;
   state.pensions = pens.items;
   state.oncallConfig = ocCfg.config;
   state.oncallShifts = ocSh.shifts;
   state.oncallCallouts = ocSh.callouts;
   state.oncallAudit = ocAud.audit;
-  if (dedRes) {
-    state.deductions = dedRes.deductions || null;
-    state.deductionsBreakdown = dedRes.breakdown || null;
-    state.deductionsCatalog = dedRes.catalog || null;
-  }
 
   if (
     !state.user.nif.startsWith("TMP") &&

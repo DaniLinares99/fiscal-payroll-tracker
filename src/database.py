@@ -83,14 +83,26 @@ class DatabaseManager:
         self.is_postgres = self.database_url.startswith("postgresql")
 
         connect_args: dict[str, Any] = {}
+        engine_kwargs: dict[str, Any] = {}
         if self.database_url.startswith("sqlite"):
             connect_args["check_same_thread"] = False
+        elif self.is_postgres:
+            # Cap pool below Supabase Session Pooler limit (15) even across overlapping deploys
+            engine_kwargs = {
+                "pool_size": 4,
+                "max_overflow": 2,
+                "pool_timeout": 15,
+                "pool_recycle": 300,
+            }
+            if ":6543" in self.database_url:
+                connect_args["prepare_threshold"] = None
 
         self.engine: Engine = create_engine(
             self.database_url,
             connect_args=connect_args,
             pool_pre_ping=True,
             future=True,
+            **engine_kwargs,
         )
 
         if self.database_url.startswith("sqlite"):

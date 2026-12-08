@@ -295,8 +295,8 @@ def create_app() -> FastAPI:
             response.headers["Pragma"] = "no-cache"
         return response
 
-    @app.get("/health")
-    @app.get("/_stcore/health")
+    @app.api_route("/health", methods=["GET", "HEAD"])
+    @app.api_route("/_stcore/health", methods=["GET", "HEAD"])
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "fiscaltracker-api"}
 
@@ -1350,7 +1350,7 @@ def create_app() -> FastAPI:
         pension_repo: PensionRepository = Depends(get_pension_repo),
         deductions_repo: TaxDeductionsRepository = Depends(get_deductions_repo),
     ) -> dict[str, Any]:
-        summary, _, _, pen_summary, _ = _build_year_summary(
+        summary, year_payrolls, _, pen_summary, tax_ded = _build_year_summary(
             ctx, year, payroll_repo, pension_repo, deductions_repo
         )
         all_payrolls = payroll_repo.list_for_user(ctx.user.user_id)
@@ -1363,8 +1363,31 @@ def create_app() -> FastAPI:
             b["net"] += p.net_salary
             b["irpf"] += p.irpf_amount
 
+        ded_breakdown = summary.deductions_breakdown
+        if ded_breakdown is None:
+            total_flex = sum((p.flexible_exempt_amount for p in year_payrolls), Decimal("0.00"))
+            distinct_m = len({p.month for p in year_payrolls})
+            proj_flex = (
+                (total_flex / Decimal(distinct_m)) * Decimal("12")
+                if 0 < distinct_m < 12
+                else total_flex
+            )
+            ded_breakdown = calculate_irpf_with_deductions(
+                annual_gross=summary.projected_annual_gross,
+                annual_ss=summary.projected_annual_ss,
+                autonomous_region=ctx.user.autonomous_region,
+                is_beckham_regime=ctx.user.is_beckham_regime,
+                dependents_count=ctx.user.dependents_count,
+                flexible_exempt_total=proj_flex,
+                pension_deduction=pen_summary.deductible_amount,
+                deductions=tax_ded,
+            ).model_dump(mode="json")
+
         return {
             "summary": summary.model_dump(mode="json"),
+            "deductions": tax_ded.model_dump(mode="json"),
+            "deductions_breakdown": ded_breakdown,
+            "deductions_catalog": get_deductions_catalog(ctx.user.autonomous_region),
             "pension_summary": {
                 "total_contributed": str(pen_summary.total_contributed),
                 "deductible_amount": str(pen_summary.deductible_amount),
