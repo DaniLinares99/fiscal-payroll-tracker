@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Deducciones Renta y Ayudas IRPF 2026 — Guía Completa LIRPF + Base del Ahorro | FiscalTracker</title>
+  <meta name="description" content="Simulador gratuito de todas las deducciones de la Renta en España 2026: cuotas sindicales, movilidad geográfica, maternidad, guardería, familia numerosa, alquiler, eficiencia energética, vehículos eléctricos, 17 CCAA y Base del Ahorro (19%–30%)." />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://fiscaltracker.es/deducciones-renta/" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="FiscalTracker" />
+  <meta property="og:title" content="Deducciones Renta y Ayudas IRPF 2026 — Simulador 7 Niveles AEAT" />
+  <meta property="og:description" content="Calcula tu Renta exacta combinando nóminas, gastos Art. 19, reducciones en base, mínimos, deducciones estatales y autonómicas y Base del Ahorro (19%–30%)." />
+  <meta property="og:url" content="https://fiscaltracker.es/deducciones-renta/" />
+  <meta property="og:image" content="https://fiscaltracker.es/og-preview.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230B1120'/%3E%3Cpath d='M16 5L7 9v6.5C7 21.8 10.8 27 16 28.5 21.2 27 25 21.8 25 15.5V9l-9-4z' stroke='%2310B981' stroke-width='2.2' fill='none'/%3E%3Cpath d='M11.5 18l3-3 2.5 2.2 3.8-4.4' stroke='%2334D399' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "¿Cómo tributan los intereses, dividendos y acciones en la Base del Ahorro en España?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Tributan en escala separada progresiva: 19% hasta 6.000 €, 21% de 6.000 a 50.000 €, 23% de 50.000 a 200.000 €, 27% de 200.000 a 300.000 € y 30% por encima de 300.000 €, restando después las retenciones practicadas."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "¿Qué deducciones familiares pueden devolver dinero incluso sin cuota?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Las deducciones de maternidad (1.200 € por hijo menor de 3 años más hasta 1.000 € por guardería), familia numerosa (1.200 € general o 2.400 € especial) y discapacidad a cargo son impuestos negativos regulados en los Arts. 81 y 81 bis LIRPF."
+        }
+      }
+    ]
+  }
+  </script>
+  <style>
+    :root {
+      --bg: #0B1120; --surface: rgba(17, 24, 39, 0.85); --border: rgba(148, 163, 184, 0.16);
+      --border-accent: rgba(16, 185, 129, 0.36); --text: #F8FAFC; --muted: #94A3B8;
+      --emerald: #10B981; --emerald-bright: #34D399;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(900px circle at 12% 4%, rgba(16, 185, 129, 0.14), transparent 55%),
+        radial-gradient(800px circle at 88% 28%, rgba(59, 130, 246, 0.11), transparent 55%),
+        var(--bg);
+      color: var(--text); line-height: 1.65; min-height: 100vh;
+    }
+    a { color: var(--emerald-bright); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+    .top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.6rem; font-size: 0.9rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 1.65rem; margin-bottom: 1.25rem; }
+    h1 { font-size: clamp(1.65rem, 3.2vw, 2.35rem); letter-spacing: -0.03em; margin-bottom: 0.55rem; line-height: 1.2; }
+    h2 { font-size: 1.25rem; color: var(--emerald-bright); margin: 0 0 0.75rem; }
+    p { color: #CBD5E1; margin-bottom: 0.8rem; font-size: 0.96rem; }
+    .lead { color: var(--muted); font-size: 1.02rem; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 0.85rem; margin: 1.25rem 0; }
+    .kpi { background: rgba(11, 17, 32, 0.72); border: 1px solid var(--border); border-radius: 14px; padding: 0.95rem 1.05rem; }
+    .kpi span { display: block; font-size: 0.78rem; color: var(--muted); }
+    .kpi strong { font-size: 1.25rem; color: var(--text); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.85rem; }
+    .tile { background: rgba(11, 17, 32, 0.68); border: 1px solid var(--border); border-radius: 12px; padding: 1rem; }
+    .tile strong { display: block; color: var(--emerald-bright); margin-bottom: 0.35rem; font-size: 0.96rem; }
+    .tile span { font-size: 0.88rem; color: #CBD5E1; }
+    .actions { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-top: 1rem; }
+    .btn { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.72rem 1.2rem; border-radius: 11px; font-weight: 700; font-size: 0.92rem; text-decoration: none !important; }
+    .btn-primary { background: linear-gradient(135deg, #10B981, #059669); color: #052E16; }
+    .btn-secondary { background: rgba(30, 41, 59, 0.9); color: #E2E8F0; border: 1px solid var(--border); }
+    footer { margin-top: 2rem; padding-top: 1.25rem; border-top: 1px solid var(--border); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.8rem; font-size: 0.86rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="top"><a href="../">← Volver a FiscalTracker</a><a href="https://app.fiscaltracker.es/?demo=1">🧾 Abrir Simulador de Renta</a></div>
+    <div class="card">
+      <h1>Deducciones y Ayudas en la Renta 2026 (LIRPF 7 Niveles)</h1>
+      <p class="lead">Calcula al céntimo cómo queda tu declaración antes de que cierre el ejercicio fiscal: nóminas, retención flexible, gastos del trabajo, mínimos familiares, ayudas estatales y autonómicas y <strong>Base Imponible del Ahorro (19%–30%)</strong>.</p>
+      <div class="kpis">
+        <div class="kpi"><span>Maternidad + Guardería</span><strong>Hasta 2.200 €/año</strong></div>
+        <div class="kpi"><span>Movilidad Geográfica</span><strong>+2.000 € en base</strong></div>
+        <div class="kpi"><span>Donativos ONG (Ley 49)</span><strong>80% primeros 250 €</strong></div>
+        <div class="kpi"><span>Base del Ahorro</span><strong>19% · 21% · 23% · 27% · 30%</strong></div>
+      </div>
+      <div class="actions">
+        <a class="btn btn-primary" href="https://app.fiscaltracker.es/?demo=1">🚀 Simular mis deducciones gratis →</a>
+        <a class="btn btn-secondary" href="../plan-pensiones-desgravacion/">🏦 Planes de Pensiones</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Las 7 capas que calcula automáticamente FiscalTracker</h2>
+      <div class="grid">
+        <div class="tile"><strong>1. Gastos Deducibles Trabajo (Art. 19)</strong><span>Cuotas sindicales, colegios profesionales obligatorios (hasta 500 €), defensa jurídica laboral (300 €), movilidad geográfica (+2.000 €) y discapacidad activa.</span></div>
+        <div class="tile"><strong>2. Reducciones de Base (Arts. 51 y 84)</strong><span>Planes de pensiones individuales y de empleo, aportación a cónyuge, pensiones compensatorias y reducción por tributación conjunta.</span></div>
+        <div class="tile"><strong>3. Mínimos Personales y Familiares</strong><span>Edad &ge;65 / &ge;75 años, descendientes, hijos &lt;3 años, ascendientes a cargo, grados de discapacidad y anualidades por alimentos a hijos (Arts. 64 y 75).</span></div>
+        <div class="tile"><strong>4. Deducciones en Cuota Estatal</strong><span>Hipoteca pre-2013 (15%), alquiler pre-2015, donativos ONG (80% primeros 250 €), obras eficiencia energética (20/40/60%), vehículo eléctrico (15%) y startups.</span></div>
+        <div class="tile"><strong>5. Impuestos Negativos (Arts. 81 y 81 bis)</strong><span>Maternidad (1.200 €) + incremento guardería (1.000 €), familia numerosa general/especial, discapacidad a cargo y monoparental con 2 hijos.</span></div>
+        <div class="tile"><strong>6. Catálogo Autonómico + 7. Base del Ahorro</strong><span>Reglas reales para las 17 CCAA más cálculo separado de intereses, dividendos, plusvalías/pérdidas (Art. 49) y retenciones ya practicadas.</span></div>
+      </div>
+    </div>
+
+    <footer>
+      <span>© 2026 FiscalTracker · <a href="https://fiscaltracker.es/">Inicio</a> · <a href="https://fiscaltracker.es/privacidad.html">Privacidad RGPD</a> · <a href="mailto:soporte@fiscaltracker.es">soporte@fiscaltracker.es</a></span>
+      <span><a href="https://app.fiscaltracker.es/?demo=1">Probar Demo 1-clic →</a></span>
+    </footer>
+  </main>
+  <!-- Cloudflare Web Analytics --><script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "f604dcf232914cbab7a7f3dc88722ba3"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>

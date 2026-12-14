@@ -63,6 +63,16 @@ ENERGY_20_BASE_CAP = Decimal("5000.00")
 ENERGY_40_BASE_CAP = Decimal("7500.00")
 ENERGY_60_BASE_CAP = Decimal("5000.00")
 
+# Art. 66 & 76 LIRPF Savings Income Scale (Base del Ahorro 2025/2026)
+SAVINGS_IRPF_BRACKETS: tuple[tuple[Decimal | None, Decimal], ...] = (
+    (Decimal("6000.00"), Decimal("0.19")),
+    (Decimal("50000.00"), Decimal("0.21")),
+    (Decimal("200000.00"), Decimal("0.23")),
+    (Decimal("300000.00"), Decimal("0.27")),
+    (None, Decimal("0.30")),
+)
+SAVINGS_LOSS_OFFSET_YIELD_CAP_PCT = Decimal("0.25")
+
 EV_PURCHASE_BASE_CAP = Decimal("20000.00")
 EV_CHARGER_BASE_CAP = Decimal("4000.00")
 EV_RATE = Decimal("0.15")
@@ -1006,6 +1016,20 @@ class TaxDeductionsInput(BaseModel):
         default=Decimal("0.00"), ge=0, le=Decimal("50000.00")
     )
 
+    # Level 7: Base Imponible del Ahorro (Arts. 25, 49, 66 & 76 LIRPF)
+    savings_interest_dividends_eur: Decimal = Field(
+        default=Decimal("0.00"), ge=0, le=Decimal("10000000.00")
+    )
+    savings_capital_gains_eur: Decimal = Field(
+        default=Decimal("0.00"), ge=0, le=Decimal("10000000.00")
+    )
+    savings_capital_losses_eur: Decimal = Field(
+        default=Decimal("0.00"), ge=0, le=Decimal("10000000.00")
+    )
+    savings_withholdings_eur: Decimal = Field(
+        default=Decimal("0.00"), ge=0, le=Decimal("5000000.00")
+    )
+
     def has_any_active_input(self) -> bool:
         """Return True if at least one non-default deduction/relief parameter is set."""
         defaults = TaxDeductionsInput()
@@ -1114,6 +1138,9 @@ class DeductionCalculationBreakdown(BaseModel):
     ceuta_melilla_bonus: Decimal
     net_quota_before_negative: Decimal
     negative_deductions_total: Decimal
+    savings_taxable_base: Decimal = Decimal("0.00")
+    savings_base_tax: Decimal = Decimal("0.00")
+    savings_withholdings_applied: Decimal = Decimal("0.00")
 
     is_beckham_regime: bool = False
     is_foral_region: bool = False
@@ -2296,13 +2323,49 @@ def calculate_irpf_with_deductions(
             )
 
     # Final IRPF liability after negative tax credits (CAN be negative -> AEAT pays taxpayer!)
-    final_liability = _q(net_quota_before_negative - neg_ded)
-    total_tax_savings = _q(max(_ZERO, baseline_liability - final_liability))
+    general_final_liability = _q(net_quota_before_negative - neg_ded)
+    total_tax_savings = _q(max(_ZERO, baseline_liability - general_final_liability))
+
+    # ------------------------------------------------------------------
+    # Level 7: Base Imponible del Ahorro (19% - 30%, Arts. 49 & 66 LIRPF)
+    # ------------------------------------------------------------------
+    net_cap_gains = inp.savings_capital_gains_eur - inp.savings_capital_losses_eur
+    if net_cap_gains >= _ZERO:
+        savings_taxable_base = _q(inp.savings_interest_dividends_eur + net_cap_gains)
+    else:
+        max_yield_offset = _q(
+            inp.savings_interest_dividends_eur * SAVINGS_LOSS_OFFSET_YIELD_CAP_PCT
+        )
+        loss_offset = min(-net_cap_gains, max_yield_offset)
+        savings_taxable_base = _q(max(_ZERO, inp.savings_interest_dividends_eur - loss_offset))
+
+    savings_base_tax = (
+        compute_progressive_irpf_quota(savings_taxable_base, SAVINGS_IRPF_BRACKETS)
+        if savings_taxable_base > _ZERO
+        else _ZERO
+    )
+    savings_withholdings_applied = _q(inp.savings_withholdings_eur)
+
+    if savings_taxable_base > _ZERO or savings_withholdings_applied > _ZERO:
+        applied.append(
+            AppliedDeductionLine(
+                level="7. Base del Ahorro",
+                label=(
+                    f"Ahorro e inversiones ({savings_taxable_base:,.2f} € · retenciones "
+                    f"{savings_withholdings_applied:,.2f} €)"
+                ),
+                legal_ref="Arts. 49 y 66 LIRPF (19%-30%)",
+                deducted_base_or_quota=savings_base_tax,
+                tax_savings_eur=_q(savings_withholdings_applied - savings_base_tax),
+            )
+        )
+
+    final_liability = _q(general_final_liability + savings_base_tax - savings_withholdings_applied)
     slices, marg_rate, eff_rate, next_1000 = compute_irpf_brackets_breakdown(
         liquidable_base=liquidable_base,
         autonomous_region=autonomous_region,
         is_beckham_regime=False,
-        final_irpf_liability=final_liability,
+        final_irpf_liability=general_final_liability,
         taxable_gross=taxable_gross,
     )
     tips = build_optimization_tips(
@@ -2335,6 +2398,9 @@ def calculate_irpf_with_deductions(
         ceuta_melilla_bonus=ceuta_bonus,
         net_quota_before_negative=net_quota_before_negative,
         negative_deductions_total=_q(neg_ded),
+        savings_taxable_base=savings_taxable_base,
+        savings_base_tax=savings_base_tax,
+        savings_withholdings_applied=savings_withholdings_applied,
         is_beckham_regime=False,
         is_foral_region=is_foral,
         warnings=warnings,

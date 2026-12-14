@@ -34,6 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from fpdf import FPDF
 from pydantic import BaseModel, EmailStr, Field
 
+from src.ai_parser import AIParseError, parse_payroll_with_gemini
 from src.api.deps import (
     SESSION_COOKIE_NAME,
     AuthContext,
@@ -94,7 +95,14 @@ from src.oncall import (
     compute_monthly_oncall_audit,
     parse_ics_shifts,
 )
-from src.parser import PayrollParseError, parse_payroll_pdf
+from src.parser import (
+    PayrollParseError,
+    evaluate_parse_confidence,
+    extract_employee_nif,
+    extract_raw_pdf_text,
+    parse_payroll_pdf,
+    parse_payroll_text,
+)
 from src.pensions import (
     PensionCreateSchema,
     PensionReadSchema,
@@ -305,7 +313,7 @@ def create_app() -> FastAPI:
 
     @app.api_route("/health", methods=["GET", "HEAD"])
     @app.api_route("/_stcore/health", methods=["GET", "HEAD"])
-    def health() -> dict[str, str]:
+    async def health() -> dict[str, str]:
         return {"status": "ok", "service": "fiscaltracker-api"}
 
     # ==========================================================================
@@ -1211,6 +1219,7 @@ def create_app() -> FastAPI:
     @app.post("/api/v1/payrolls/upload")
     async def upload_payroll_pdfs(
         files: list[UploadFile] = File(...),
+        allow_ai_ocr: bool = Form(default=False),
         ctx: AuthContext = Depends(get_auth_context),
         payroll_repo: PayrollRepository = Depends(get_payroll_repo),
         user_repo: UserRepository = Depends(get_user_repo),
@@ -1231,38 +1240,152 @@ def create_app() -> FastAPI:
 
         results: list[dict[str, Any]] = []
         max_bytes = ctx.settings.max_upload_size_bytes
+        ai_limit = max(1, ctx.settings.ai_parser_daily_limit)
+        ai_scope = f"ai_parse:{ctx.user.user_id}"
         for upload in files:
             raw = await upload.read(max_bytes + 1)
             fname = sanitize_upload_filename(upload.filename, default="nomina.pdf")
             try:
                 validate_pdf_upload(raw, max_bytes=max_bytes)
-                parsed = parse_payroll_pdf(raw, filename=fname)
-                verified_nif = verify_document_nif_ownership(
-                    authenticated_user_nif=ctx.user.nif,
-                    extracted_document_nif=parsed.employee_nif,
+                document_sha256 = ""
+                raw_text = ""
+                parsed = None
+                confident = False
+                reasons: list[str] = []
+
+                try:
+                    raw_text, document_sha256 = extract_raw_pdf_text(raw)
+                    if raw_text.strip():
+                        parsed = parse_payroll_text(
+                            raw_text,
+                            source_filename=fname,
+                            document_sha256=document_sha256,
+                        )
+                        confident, reasons = evaluate_parse_confidence(parsed)
+                except PayrollParseError as local_exc:
+                    reasons = [str(local_exc)]
+
+                if parsed is not None and confident:
+                    verified_nif = verify_document_nif_ownership(
+                        authenticated_user_nif=ctx.user.nif,
+                        extracted_document_nif=parsed.employee_nif,
+                    )
+                    saved = payroll_repo.create_for_user(
+                        user_id=ctx.user.user_id,
+                        authenticated_user_nif=ctx.user.nif,
+                        payload=PayrollCreate(
+                            company_name=parsed.company_name,
+                            company_cif=parsed.company_cif,
+                            employee_nif=verified_nif,
+                            year=parsed.year,
+                            month=parsed.month,
+                            is_extra_pay=parsed.is_extra_pay,
+                            gross_salary=parsed.gross_salary,
+                            ss_contribution=parsed.ss_contribution,
+                            irpf_rate=parsed.irpf_rate,
+                            irpf_amount=parsed.irpf_amount,
+                            net_salary=parsed.net_salary,
+                            flexible_exempt_amount=parsed.flexible_exempt_amount,
+                            variable_concepts_json=parsed.variable_concepts_json,
+                            source_filename=parsed.source_filename,
+                            document_sha256=parsed.document_sha256,
+                        ),
+                    )
+                    results.append(
+                        {
+                            "file": fname,
+                            "status": "saved",
+                            "id": str(saved.id),
+                            "engine": "local",
+                        }
+                    )
+                    continue
+
+                doc_nif = (
+                    parsed.employee_nif if parsed is not None else extract_employee_nif(raw_text)
                 )
-                saved = payroll_repo.create_for_user(
-                    user_id=ctx.user.user_id,
-                    authenticated_user_nif=ctx.user.nif,
-                    payload=PayrollCreate(
-                        company_name=parsed.company_name,
-                        company_cif=parsed.company_cif,
-                        employee_nif=verified_nif,
-                        year=parsed.year,
-                        month=parsed.month,
-                        is_extra_pay=parsed.is_extra_pay,
-                        gross_salary=parsed.gross_salary,
-                        ss_contribution=parsed.ss_contribution,
-                        irpf_rate=parsed.irpf_rate,
-                        irpf_amount=parsed.irpf_amount,
-                        net_salary=parsed.net_salary,
-                        flexible_exempt_amount=parsed.flexible_exempt_amount,
-                        variable_concepts_json=parsed.variable_concepts_json,
-                        source_filename=parsed.source_filename,
-                        document_sha256=parsed.document_sha256,
-                    ),
+                if doc_nif:
+                    verify_document_nif_ownership(
+                        authenticated_user_nif=ctx.user.nif,
+                        extracted_document_nif=doc_nif,
+                    )
+
+                ai_candidate = None
+                ai_error_detail: str | None = None
+                if ctx.settings.resolved_gemini_api_key:
+                    try:
+                        user_repo.check_custom_rate_limit(
+                            ai_scope, max_attempts=ai_limit, window_seconds=86400
+                        )
+                        user_repo.record_custom_rate_limit(
+                            ai_scope, max_attempts=ai_limit, window_seconds=86400
+                        )
+                        ai_candidate = await parse_payroll_with_gemini(
+                            text=raw_text,
+                            pdf_bytes=raw if allow_ai_ocr else None,
+                            filename=fname,
+                            document_sha256=document_sha256,
+                            allow_scanned_ocr=allow_ai_ocr,
+                            api_key=ctx.settings.resolved_gemini_api_key,
+                            model=ctx.settings.gemini_model,
+                        )
+                        if ai_candidate.employee_nif:
+                            verify_document_nif_ownership(
+                                authenticated_user_nif=ctx.user.nif,
+                                extracted_document_nif=ai_candidate.employee_nif,
+                            )
+                    except (AIParseError, RateLimitError) as ai_exc:
+                        ai_error_detail = str(ai_exc)
+
+                candidate = ai_candidate or parsed
+                if candidate is not None:
+                    review_warnings = list(candidate.warnings)
+                    if not ai_candidate and reasons:
+                        review_warnings.extend(reasons)
+                    if ai_error_detail:
+                        review_warnings.append(ai_error_detail)
+                    if not doc_nif:
+                        review_warnings.append(
+                            "No se detectó tu NIF en el documento: confirma los importes "
+                            "antes de guardar."
+                        )
+                    results.append(
+                        {
+                            "file": fname,
+                            "status": "needs_review",
+                            "engine": "ai_assisted" if ai_candidate else "partial_local",
+                            "detail": (
+                                "Lectura asistida por IA lista para confirmar."
+                                if ai_candidate
+                                else "Extracción local parcial: revisa los importes."
+                            ),
+                            "draft": {
+                                "company_name": candidate.company_name,
+                                "company_cif": candidate.company_cif,
+                                "year": candidate.year,
+                                "month": candidate.month,
+                                "is_extra_pay": candidate.is_extra_pay,
+                                "gross_salary": float(candidate.gross_salary),
+                                "ss_contribution": float(candidate.ss_contribution),
+                                "irpf_rate": float(candidate.irpf_rate),
+                                "irpf_amount": float(candidate.irpf_amount),
+                                "net_salary": float(candidate.net_salary),
+                                "flexible_exempt_amount": float(candidate.flexible_exempt_amount),
+                                "variable_concepts_json": candidate.variable_concepts_json,
+                                "source_filename": fname,
+                                "document_sha256": document_sha256,
+                                "warnings": review_warnings,
+                            },
+                        }
+                    )
+                    continue
+
+                detail_msg = ai_error_detail or (
+                    reasons[0]
+                    if reasons
+                    else "No se pudieron extraer los importes. Usa el formulario manual."
                 )
-                results.append({"file": fname, "status": "saved", "id": str(saved.id)})
+                results.append({"file": fname, "status": "error", "detail": detail_msg})
             except (
                 PayrollParseError,
                 NIFMismatchError,
@@ -2040,7 +2163,7 @@ def create_app() -> FastAPI:
     pwa_dir = Path(__file__).resolve().parent.parent.parent / "pwa"
     if pwa_dir.is_dir():
 
-        @app.get("/")
+        @app.api_route("/", methods=["GET", "HEAD"])
         def serve_pwa_root() -> FileResponse:
             return FileResponse(pwa_dir / "index.html", headers={"Cache-Control": "no-store"})
 
@@ -2073,7 +2196,12 @@ def create_app() -> FastAPI:
         def serve_icon_512() -> FileResponse:
             return FileResponse(pwa_dir / "icon-512.png", media_type="image/png")
 
-        @app.get("/{full_path:path}")
+        @app.api_route("/blog", methods=["GET", "HEAD"])
+        @app.api_route("/blog/{rest:path}", methods=["GET", "HEAD"])
+        def redirect_blog_to_landing(rest: str = "") -> RedirectResponse:
+            return RedirectResponse(url="https://fiscaltracker.es/", status_code=302)
+
+        @app.api_route("/{full_path:path}", methods=["GET", "HEAD"])
         def serve_spa_fallback(full_path: str) -> FileResponse:
             if full_path.startswith("api/"):
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found.")

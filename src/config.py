@@ -91,6 +91,12 @@ class Settings(BaseSettings):
     google_client_secret: str = Field(default="")
     google_api_key: str = Field(default="")
 
+    # Optional Gemini AI Fallback Parser (Level 2 rescue only when local parser fails)
+    gemini_api_key_ai_studio: str = Field(default="")
+    gemini_api_key: str = Field(default="")
+    gemini_model: str = Field(default="gemini-2.5-flash-lite")
+    ai_parser_daily_limit: int = Field(default=15, ge=1, le=200)
+
     # Monetization & Feature Flags (inactive by default when billing_enabled=False)
     billing_enabled: bool = Field(default=False)
     lemonsqueezy_webhook_secret: str = Field(default="")
@@ -126,6 +132,11 @@ class Settings(BaseSettings):
         return bool(
             self.resend_api_key.strip() or (self.smtp_host.strip() and self.smtp_user.strip())
         )
+
+    @property
+    def resolved_gemini_api_key(self) -> str:
+        """Return configured Gemini API key (AI Studio var first, generic fallback second)."""
+        return self.gemini_api_key_ai_studio.strip() or self.gemini_api_key.strip()
 
 
 @lru_cache(maxsize=1)

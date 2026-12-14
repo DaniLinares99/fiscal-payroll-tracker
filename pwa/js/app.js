@@ -43,6 +43,7 @@ const state = {
   payrolls: [],
   pensions: [],
   oncallConfig: null,
+  reviewingDraft: null,
   oncallShifts: [],
   oncallCallouts: [],
   oncallAudit: null,
@@ -260,13 +261,11 @@ async function loadWorkspace() {
     state.demoDeductionsRegion = (d.deductions_catalog && d.deductions_catalog.region) || "Madrid";
     return;
   }
-  const [me, sum, pays, pens] = await Promise.all([
-    api("/api/v1/auth/me"),
+  const me = await api("/api/v1/auth/me");
+  const [sum, pays, pens, ocCfg, ocSh, ocAud] = await Promise.all([
     api(`/api/v1/fiscal/summary?year=${state.year}`),
     api(`/api/v1/payrolls?year=${state.year}`),
     api(`/api/v1/pensions?year=${state.year}`),
-  ]);
-  const [ocCfg, ocSh, ocAud] = await Promise.all([
     api("/api/v1/oncall/config"),
     api("/api/v1/oncall/shifts"),
     api(`/api/v1/oncall/audit?year=${state.year}&month=${state.oncallMonth}`),
@@ -1183,6 +1182,10 @@ function defaultDeductionsPayload() {
     single_parent_already_received_advance: false,
     regional_items: {},
     other_autonomic_deduction_eur: "0.00",
+    savings_interest_dividends_eur: "0.00",
+    savings_capital_gains_eur: "0.00",
+    savings_capital_losses_eur: "0.00",
+    savings_withholdings_eur: "0.00",
   };
 }
 
@@ -1485,6 +1488,19 @@ function renderDeductionsView(es) {
           </div>
         </div>
       </details>
+
+      <details class="ded-section" ${num(d.savings_interest_dividends_eur) + num(d.savings_capital_gains_eur) + num(d.savings_capital_losses_eur) + num(d.savings_withholdings_eur) > 0 ? "open" : ""}>
+        <summary>💹 ${es ? "7. Base del Ahorro: Intereses, Dividendos, Acciones y Fondos (19%–30%)" : "7. Savings Income Base: Interest, Dividends, Stocks & Funds (19%–30%)"}</summary>
+        <div class="ded-section-body">
+          <div class="ded-grid">
+            ${nField("ded-sav-int", es ? "Intereses y dividendos brutos (€)" : "Gross interest & dividends (€)", d.savings_interest_dividends_eur, es ? "Cuentas remuneradas, depósitos, letras y dividendos (Art. 25)." : "Savings accounts, bonds & dividends.")}
+            ${nField("ded-sav-gain", es ? "Ganancias patrimoniales (€)" : "Capital gains (€)", d.savings_capital_gains_eur, es ? "Plusvalías por venta de acciones, ETFs, fondos o cripto." : "Realized gains from stocks, funds, crypto.")}
+            ${nField("ded-sav-loss", es ? "Pérdidas patrimoniales compensables (€)" : "Capital losses (€)", d.savings_capital_losses_eur, es ? "Compensan ganancias y hasta el 25% de rendimientos mobiliarios (Art. 49)." : "Offset gains and up to 25% of yields.")}
+            ${nField("ded-sav-ret", es ? "Retenciones ya practicadas sobre ahorro (€)" : "Savings withholdings already paid (€)", d.savings_withholdings_eur, es ? "Normalmente el 19% retenido por tu banco o bróker español." : "Usually 19% withheld by Spanish banks/brokers.")}
+          </div>
+          <p class="ded-hint" style="margin:0;">${es ? "Escala oficial Base del Ahorro: 19% hasta 6.000 € · 21% hasta 50.000 € · 23% hasta 200.000 € · 27% hasta 300.000 € · 30% exceso." : "Official Savings Scale: 19% up to €6k · 21% up to €50k · 23% up to €200k · 27% up to €300k · 30% excess."}</p>
+        </div>
+      </details>
     </form>
 
     ${bd ? `
@@ -1505,6 +1521,10 @@ function renderDeductionsView(es) {
             <div class="ded-cascade-row"><span>${es ? "Cuota Íntegra (Estatal + Autonómica)" : "Gross Quota (State + Regional)"}</span><strong class="sensitive">${eur(num(bd.state_gross_quota) + num(bd.autonomic_gross_quota))}</strong></div>
             <div class="ded-cascade-row"><span>(−) ${es ? "Deducciones en cuota + Ceuta/Melilla" : "Quota deductions"}</span><strong class="sensitive" style="color:var(--emerald-bright);">−${eur(num(bd.state_quota_deductions) + num(bd.autonomic_quota_deductions) + num(bd.ceuta_melilla_bonus))}</strong></div>
             <div class="ded-cascade-row"><span>(−) ${es ? "Deducciones negativas (Arts. 81/81 bis)" : "Negative tax credits"}</span><strong class="sensitive" style="color:var(--emerald-bright);">−${eur(bd.negative_deductions_total)}</strong></div>
+            ${num(bd.savings_taxable_base) > 0 || num(bd.savings_withholdings_applied) > 0 ? `
+              <div class="ded-cascade-row"><span>(+) ${es ? "Cuota Base del Ahorro (19%–30%)" : "Savings Base Tax (19%–30%)"}</span><strong class="sensitive">+${eur(bd.savings_base_tax)}</strong></div>
+              <div class="ded-cascade-row"><span>(−) ${es ? "Retenciones ahorro aplicadas" : "Savings withholdings applied"}</span><strong class="sensitive" style="color:var(--emerald-bright);">−${eur(bd.savings_withholdings_applied)}</strong></div>
+            ` : ""}
             <div class="ded-cascade-row highlight"><span>= ${es ? "Cuota IRPF Final Estimada" : "Final IRPF Liability"}</span><strong class="sensitive">${eur(bd.final_irpf_liability)}</strong></div>
           </div>
 
@@ -1534,19 +1554,33 @@ function renderPayrollsView(es) {
             <div class="dropzone" id="pdf-drop">
               <input id="pdf-files" type="file" accept=".pdf" multiple/>
               <div class="dropzone-title">📤 ${es ? "Arrastra aquí tus nóminas en PDF o pulsa para seleccionar" : "Drag & drop PDF payslips or click to browse"}</div>
-              <div class="dropzone-sub" id="pdf-file-names">${es ? "🔒 Tu PDF se procesa en memoria y se descarta al instante — nunca guardamos el archivo original." : "🔒 Processed in memory & discarded immediately — we never store your original PDF."}</div>
+              <div class="dropzone-sub" id="pdf-file-names">${es ? "🔒 Tu PDF se procesa en memoria y se descarta al instante. Si un formato falla localmente, usamos IA sobre texto anonimizado sin NIF ni nombre." : "🔒 Parsed in memory & discarded immediately. Unknown layouts fall back to AI on anonymized text (no NIF/name)."}</div>
             </div>
+            <label class="ded-check" style="margin-top:0.65rem;">
+              <input type="checkbox" id="pdf-allow-ocr"/>
+              <span>🤖 ${es ? "Si el PDF es escaneado o foto (sin texto), autorizo lectura OCR con Gemini IA." : "If PDF is scanned/image-only, allow Gemini AI OCR fallback."}</span>
+            </label>
             <div style="display:flex;gap:0.55rem;flex-wrap:wrap;margin-top:0.75rem;">
               <button class="btn btn-primary btn-sm" type="submit">📤 ${es ? "Procesar lote PDF" : "Process PDF batch"}</button>
               ${state.providers.google_drive_enabled ? `<button type="button" id="drive-picker-btn" class="btn btn-google btn-sm">${GOOGLE_G_SVG} ${es ? "Importar desde Google Drive" : "Import from Google Drive"}</button>` : ""}
               <button type="button" id="pay-sample-btn" class="btn btn-secondary btn-sm">🧪 ${es ? "Nómina PDF de prueba" : "Sample PDF"}</button>
             </div>
           </form>
-          ${state.bulkUploadReport.length ? `<div style="margin-top:0.75rem;">${state.bulkUploadReport.map((r) => `<div class="alert ${r.status === "saved" ? "alert-ok" : "alert-err"}" style="margin:0.35rem 0;padding:0.45rem 0.75rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;"><span><strong>${esc(r.file)}</strong>: ${r.status === "saved" ? (es ? "Guardada" : "Saved") : esc(r.detail)}</span>${r.status !== "saved" ? `<button type="button" class="btn btn-secondary btn-xs" data-focus-manual="1">✍️ ${es ? "Rellenar manual" : "Fill manually"}</button>` : ""}</div>`).join("")}</div>` : ""}
+          ${state.bulkUploadReport.length ? `<div style="margin-top:0.75rem;">${state.bulkUploadReport.map((r, idx) => {
+            const cls = r.status === "saved" ? "alert-ok" : r.status === "needs_review" ? "alert-warn" : "alert-err";
+            const msgTxt = r.status === "saved" ? (es ? "Guardada automáticamente" : "Saved automatically") : esc(r.detail);
+            const btnHtml = r.status === "needs_review"
+              ? `<button type="button" class="btn btn-primary btn-xs" data-review-draft="${idx}">✏️ ${es ? "Revisar y guardar" : "Review & save"}</button>`
+              : r.status !== "saved"
+                ? `<button type="button" class="btn btn-secondary btn-xs" data-focus-manual="1">✍️ ${es ? "Rellenar manual" : "Fill manually"}</button>`
+                : "";
+            return `<div class="alert ${cls}" style="margin:0.35rem 0;padding:0.5rem 0.75rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;"><span><strong>${esc(r.file)}</strong>: ${msgTxt}</span>${btnHtml}</div>`;
+          }).join("")}</div>` : ""}
         </div>
 
-        <div class="panel" style="margin-bottom:0;">
+        <div class="panel" style="margin-bottom:0;" id="manual-pay-panel">
           <h3>${ed ? `✏️ ${es ? "Editar Nómina" : "Edit Payslip"}` : `✍️ ${es ? "Registro Manual de Nómina" : "Manual Payslip Entry"}`}</h3>
+          ${state.reviewingDraft ? `<div class="alert alert-warn" style="margin-bottom:0.75rem;">🤖 <strong>${es ? "Revisión antes de guardar:" : "Review before saving:"}</strong> ${esc(state.reviewingDraft.file)} — ${es ? "verifica los importes extraídos y pulsa Guardar." : "verify extracted amounts and click Save."}</div>` : ""}
           ${ed ? `<div class="alert alert-warn" style="margin-bottom:0.75rem;">✏️ ${es ? "Editando nómina" : "Editing payslip"} · <a href="#" id="pay-cancel-edit" style="color:var(--emerald-bright);">${es ? "Cancelar" : "Cancel"}</a></div>` : ""}
           <form id="manual-pay-form">
             <div class="field-row">
@@ -1896,7 +1930,12 @@ function renderApp() {
 
     <main class="main-area">
       <div class="topbar">
-        <h2>${navs.find((n) => n[0] === state.view)[2]} · ${state.year}</h2>
+        <div class="topbar-left">
+          <h2 style="margin:0;font-size:1.15rem;white-space:nowrap;">${navs.find((n) => n[0] === state.view)[2]} · ${state.year}</h2>
+          <div class="topbar-tabs" role="tablist" aria-label="${es ? "Navegación rápida de pestañas" : "Quick tab navigation"}">
+            ${navs.map(([id, icon, lbl]) => `<button type="button" role="tab" aria-selected="${state.view === id ? "true" : "false"}" class="tab-pill ${state.view === id ? "active" : ""}" data-nav="${id}"><span>${icon}</span><span>${lbl}</span></button>`).join("")}
+          </div>
+        </div>
         <div style="display:flex;gap:0.45rem;align-items:center;">
           <select id="m-year-select" class="year-select mobile-only" style="width:auto;margin-top:0;height:34px;padding:0.2rem 1.7rem 0.2rem 0.65rem;" aria-label="${es ? "Ejercicio" : "Year"}">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${y}</option>`; }).join("")}</select>
           <button id="m-lang-btn" class="btn btn-secondary btn-sm">${state.lang.toUpperCase()}</button>
@@ -1924,6 +1963,7 @@ function renderApp() {
         try { state.adminData = await api("/api/v1/admin/overview"); } catch { state.view = "dashboard"; }
       }
       render();
+      window.scrollTo({ top: 0, behavior: "smooth" });
     };
   });
 
@@ -2358,6 +2398,10 @@ function renderApp() {
       single_parent_already_received_advance: chkVal("ded-sp2-adv"),
       regional_items: regional,
       other_autonomic_deduction_eur: numVal("ded-other-auto"),
+      savings_interest_dividends_eur: numVal("ded-sav-int"),
+      savings_capital_gains_eur: numVal("ded-sav-gain"),
+      savings_capital_losses_eur: numVal("ded-sav-loss"),
+      savings_withholdings_eur: numVal("ded-sav-ret"),
     };
   };
   const submitDeductions = async (payload, btn, busyMsg) => {
@@ -2511,17 +2555,49 @@ function renderApp() {
       if (!files.length) return toast(es ? "Selecciona uno o más PDFs." : "Select one or more PDF files.", "warn");
       const fd = new FormData();
       for (const f of files) fd.append("files", f);
+      const allowOcr = Boolean(document.getElementById("pdf-allow-ocr")?.checked);
+      fd.append("allow_ai_ocr", allowOcr ? "true" : "false");
       await withBusy(e.submitter, es ? "Procesando PDFs…" : "Processing PDFs…", async () => {
         try {
           const res = await api("/api/v1/payrolls/upload", { method: "POST", body: fd });
           state.bulkUploadReport = res.results || [];
+          state.reviewingDraft = null;
           await loadWorkspace(); render();
           const okCount = state.bulkUploadReport.filter((x) => x.status === "saved").length;
-          toast(es ? `Procesadas ${okCount} de ${state.bulkUploadReport.length} nóminas.` : `Saved ${okCount} of ${state.bulkUploadReport.length} payslips.`, okCount ? "ok" : "warn");
+          const revCount = state.bulkUploadReport.filter((x) => x.status === "needs_review").length;
+          const msg = revCount
+            ? (es ? `Guardadas ${okCount}; ${revCount} listas para revisar y confirmar.` : `Saved ${okCount}; ${revCount} ready for review.`)
+            : (es ? `Procesadas ${okCount} de ${state.bulkUploadReport.length} nóminas.` : `Saved ${okCount} of ${state.bulkUploadReport.length} payslips.`);
+          toast(msg, okCount ? "ok" : "warn");
         } catch (err) { toast(err.message, "err"); }
       });
     };
   }
+  document.querySelectorAll("[data-review-draft]").forEach((b) => {
+    b.onclick = () => {
+      const idx = Number(b.getAttribute("data-review-draft"));
+      const item = state.bulkUploadReport[idx];
+      if (!item || !item.draft) return;
+      const dr = item.draft;
+      state.editingPayroll = null;
+      state.reviewingDraft = { file: item.file, warnings: dr.warnings || [], engine: item.engine };
+      render();
+      const setV = (id, v) => { const el = document.getElementById(id); if (el != null && v != null) el.value = v; };
+      setV("p-comp", dr.company_name || "");
+      setV("p-cif", dr.company_cif || "");
+      setV("p-year", dr.year || state.year);
+      setV("p-month", dr.month || new Date().getMonth() + 1);
+      setV("p-gross", dr.gross_salary ?? 0);
+      setV("p-ss", dr.ss_contribution ?? 0);
+      setV("p-irpf", dr.irpf_amount ?? 0);
+      setV("p-rate", dr.irpf_rate ?? 0);
+      setV("p-net", dr.net_salary ?? 0);
+      setV("p-flex", dr.flexible_exempt_amount ?? 0);
+      setV("p-extra", dr.is_extra_pay ? "1" : "0");
+      const panel = document.getElementById("manual-pay-panel");
+      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
+    };
+  });
   document.querySelectorAll("[data-focus-manual]").forEach((b) => {
     b.onclick = () => {
       const comp = document.getElementById("p-comp");
@@ -2579,6 +2655,7 @@ function renderApp() {
             body: JSON.stringify(body),
           });
           state.editingPayroll = null;
+          state.reviewingDraft = null;
           await loadWorkspace(); render();
           toast(es ? "Nómina guardada." : "Payslip saved.", "ok");
         } catch (err) { toast(err.message, "err"); }
@@ -2833,6 +2910,7 @@ function render() {
   }
   if (mfaToken) state.mfaToken = mfaToken;
   if (resetToken) { state.resetToken = resetToken; state.authTab = "reset"; }
+  else if (location.pathname === "/register") { state.authTab = "register"; }
 
   if (qp.get("demo") === "1") {
     state.isDemo = true;
