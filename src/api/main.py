@@ -96,6 +96,7 @@ from src.oncall import (
     parse_ics_shifts,
 )
 from src.parser import (
+    EncryptedPDFError,
     PayrollParseError,
     evaluate_parse_confidence,
     extract_employee_nif,
@@ -1262,6 +1263,8 @@ def create_app() -> FastAPI:
                             document_sha256=document_sha256,
                         )
                         confident, reasons = evaluate_parse_confidence(parsed)
+                except EncryptedPDFError:
+                    raise
                 except PayrollParseError as local_exc:
                     reasons = [str(local_exc)]
 

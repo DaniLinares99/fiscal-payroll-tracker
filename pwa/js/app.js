@@ -1931,12 +1931,12 @@ function renderApp() {
     <main class="main-area">
       <div class="topbar">
         <div class="topbar-left">
-          <h2 style="margin:0;font-size:1.15rem;white-space:nowrap;">${navs.find((n) => n[0] === state.view)[2]} · ${state.year}</h2>
+          <h2 class="topbar-title">${navs.find((n) => n[0] === state.view)[2]}<span class="desktop-only"> · ${state.year}</span></h2>
           <div class="topbar-tabs" role="tablist" aria-label="${es ? "Navegación rápida de pestañas" : "Quick tab navigation"}">
             ${navs.map(([id, icon, lbl]) => `<button type="button" role="tab" aria-selected="${state.view === id ? "true" : "false"}" class="tab-pill ${state.view === id ? "active" : ""}" data-nav="${id}"><span>${icon}</span><span>${lbl}</span></button>`).join("")}
           </div>
         </div>
-        <div style="display:flex;gap:0.45rem;align-items:center;">
+        <div class="topbar-actions">
           <select id="m-year-select" class="year-select mobile-only" style="width:auto;margin-top:0;height:34px;padding:0.2rem 1.7rem 0.2rem 0.65rem;" aria-label="${es ? "Ejercicio" : "Year"}">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${y}</option>`; }).join("")}</select>
           <button id="m-lang-btn" class="btn btn-secondary btn-sm">${state.lang.toUpperCase()}</button>
           <button id="m-privacy-btn" class="btn btn-secondary btn-sm" title="${es ? "Modo Privacidad (tecla P)" : "Privacy Mode (P key)"}">${state.privacy ? "🙈" : "👁️"}</button>

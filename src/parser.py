@@ -67,6 +67,10 @@ class PayrollParseError(Exception):
     """Raised when a payroll PDF or text payload cannot be reliably parsed."""
 
 
+class EncryptedPDFError(PayrollParseError):
+    """Raised when an uploaded PDF is encrypted/password-protected."""
+
+
 def parse_spanish_amount(raw: str) -> Decimal:
     """Parse Spanish (and fallback international) monetary strings into exact Decimal(0.01).
 
@@ -167,7 +171,7 @@ def extract_company_name(text: str) -> str:
     patterns = [
         r"(?<!NIF\s)(?<!CIF\s)(?<!\.F\.\s)\b(?:RAZ[ÓO]N\s+SOCIAL|EMPRESA|EMPLEADOR|COMPA[ÑN][ÍI]A)\s*[:\-]\s*([^\n]+)",
         r"^[ \t]*(?:RAZ[ÓO]N\s+SOCIAL|EMPRESA)\s+([^\n]+)",
-        r"(?:EMPRESA|RAZ[ÓO]N\s+SOCIAL)\s*\n\s*([^\n]+)",
+        r"^[ \t]*(?:EMPRESA|RAZ[ÓO]N\s+SOCIAL)\s*\n\s*([^\n]+)",
     ]
     for pattern in patterns:
         match = re.search(pattern, text, flags=re.IGNORECASE | re.MULTILINE)
@@ -180,8 +184,10 @@ def extract_company_name(text: str) -> str:
                 maxsplit=1,
                 flags=re.IGNORECASE,
             )[0].strip(" :|-")
-            if len(cleaned) >= 2 and not re.match(
-                r"^[ABCDEFGHJKLMNPQRSUVW]\d{7}[0-9A-J]$", cleaned
+            if (
+                len(cleaned) >= 2
+                and cleaned.lower() not in {"total", "totales", "trabajador", "empresa", "importe"}
+                and not re.match(r"^[ABCDEFGHJKLMNPQRSUVW]\d{7}[0-9A-J]$", cleaned)
             ):
                 return cleaned[:200]
     # Fallback for corporate headers (e.g. SAP) listing company legal suffix without label
@@ -599,6 +605,12 @@ def extract_raw_pdf_text(raw_bytes: bytes) -> tuple[str, str]:
                     pages_text.append(extracted)
             full_text = "\n".join(pages_text)
     except Exception as exc:
+        err_msg = f"{type(exc).__name__} {exc}".lower()
+        if "password" in err_msg or "encrypt" in err_msg or "pdfpasswordincorrect" in err_msg:
+            raise EncryptedPDFError(
+                "Este PDF está protegido con contraseña. "
+                "Quita la contraseña antes de subirlo o introduce los datos manualmente."
+            ) from exc
         raise PayrollParseError(f"Error al leer el archivo PDF: {exc}") from exc
     return full_text, doc_sha256
 

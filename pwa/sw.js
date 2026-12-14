@@ -1,4 +1,4 @@
-const CACHE_NAME = "fiscaltracker-pwa-v13";
+const CACHE_NAME = "fiscaltracker-pwa-v14";
 const SHELL_ASSETS = [
   "/css/app.css",
   "/js/app.js",

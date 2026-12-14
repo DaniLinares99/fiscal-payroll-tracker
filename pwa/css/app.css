@@ -221,6 +221,13 @@ body.privacy-mode .sensitive {
 .topbar-left {
   display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap; min-width: 0; flex: 1;
 }
+.topbar-title {
+  margin: 0; font-size: 1.15rem; white-space: nowrap;
+}
+.topbar-actions {
+  display: flex; gap: 0.45rem; align-items: center; flex-shrink: 0;
+}
+.desktop-only { display: inline; }
 .topbar-tabs {
   display: flex; align-items: center; gap: 0.35rem;
   overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
@@ -359,8 +366,11 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
 
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { display: none; }
-  .topbar { margin: 0 0 1rem; padding: 0.6rem 0.75rem; border-radius: 12px; }
+  .topbar { flex-wrap: nowrap; gap: 0.5rem; margin: 0 0 1rem; padding: 0.6rem 0.75rem; border-radius: 12px; }
+  .topbar-left { flex: 1; min-width: 0; overflow: hidden; }
+  .topbar-title { font-size: 0.98rem; overflow: hidden; text-overflow: ellipsis; }
   .topbar-tabs { display: none; }
+  .desktop-only { display: none; }
   .mobile-only { display: inline-flex; }
   .main-area { padding: 0.85rem 0.9rem calc(6.2rem + env(safe-area-inset-bottom)); }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.65rem; }

@@ -442,3 +442,39 @@ def test_uptimerobot_health_register_head_and_blog_routes(
         assert r_blog_sub.headers.get("location") == "https://fiscaltracker.es/"
     finally:
         _cleanup_client()
+
+
+def test_encrypted_pdf_returns_friendly_password_notice_without_ai(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pdfplumber
+
+    client = _setup_client(tmp_path, monkeypatch, db_name="encrypted_pdf.db")
+    ai_calls = 0
+
+    async def fake_post(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        nonlocal ai_calls
+        ai_calls += 1
+        return httpx.Response(200, json={})
+
+    def fake_open(*args: Any, **kwargs: Any) -> Any:
+        raise Exception("PDFPasswordIncorrect: File is encrypted with a password")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    monkeypatch.setattr(pdfplumber, "open", fake_open)
+    try:
+        hdr = _register_and_auth_header(client)
+        dummy_pdf = _make_pdf_bytes(["dummy"])
+        r = client.post(
+            "/api/v1/payrolls/upload",
+            headers=hdr,
+            data={"allow_ai_ocr": "true"},
+            files={"files": ("cifrada.pdf", dummy_pdf, "application/pdf")},
+        )
+        assert r.status_code == 200
+        entry = r.json()["results"][0]
+        assert entry["status"] == "error"
+        assert "contraseña" in entry["detail"].lower()
+        assert ai_calls == 0
+    finally:
+        _cleanup_client()
