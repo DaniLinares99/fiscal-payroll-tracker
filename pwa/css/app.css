@@ -108,12 +108,36 @@ body.privacy-mode .sensitive {
 }
 .tabs button.active { background: rgba(16, 185, 129, 0.18); color: var(--emerald-bright); }
 
-.field { margin-bottom: 0.8rem; min-width: 0; }
+.field { margin-bottom: 0.8rem; min-width: 0; max-width: 100%; }
 .field label { display: block; font-size: 0.8rem; color: #CBD5E1; margin-bottom: 0.3rem; font-weight: 600; }
 .field input, .field select, .field textarea {
-  width: 100%; height: 42px; padding: 0 0.85rem; border-radius: 10px;
+  display: block; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
+  height: 42px; padding: 0 0.85rem; border-radius: 10px;
   border: 1px solid var(--border); background: #0F172A; color: var(--text); font-size: 0.92rem;
   font-family: inherit;
+}
+.field input[type="date"],
+.field input[type="datetime-local"],
+.field input[type="time"] {
+  display: flex;
+}
+input[type="date"],
+input[type="datetime-local"],
+input[type="time"] {
+  -webkit-appearance: none;
+  appearance: none;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  text-align: left;
+  color-scheme: dark;
+}
+input[type="date"]::-webkit-date-and-time-value,
+input[type="datetime-local"]::-webkit-date-and-time-value,
+input[type="time"]::-webkit-date-and-time-value {
+  text-align: left;
+  margin: 0;
 }
 .field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--emerald); }
 .field input[type="number"] {
@@ -141,6 +165,7 @@ body.privacy-mode .sensitive {
   color: var(--text);
 }
 .field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.75rem; align-items: end; }
+.field-row > * { min-width: 0; max-width: 100%; }
 .nif-hint { font-size: 0.74rem; margin-top: 0.22rem; min-height: 1rem; }
 .nif-ok { color: var(--emerald-bright); }
 .nif-bad { color: var(--red); }
@@ -270,7 +295,7 @@ body.privacy-mode .sensitive {
 
 .panel {
   background: var(--surface-glass); border: 1px solid var(--border);
-  border-radius: 16px; padding: 1.25rem; margin-bottom: 1.1rem; min-width: 0;
+  border-radius: 16px; padding: 1.25rem; margin-bottom: 1.1rem; min-width: 0; overflow-x: clip;
 }
 .panel h3 { font-size: 1.04rem; margin-bottom: 0.75rem; }
 
@@ -360,7 +385,8 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
   .brand-showcase { display: none; }
   .auth-card { padding: 1.1rem; border-radius: 16px; }
   .field { margin-bottom: 0.55rem; }
-  .field input, .field select { height: 38px; font-size: 0.88rem; }
+  .field-row { grid-template-columns: minmax(0, 1fr); }
+  .field input, .field select, .field textarea { height: 40px; font-size: 16px; }
   .btn { height: 40px; font-size: 0.88rem; }
   .btn-sm { height: 34px; padding: 0 0.75rem; font-size: 0.78rem; }
 

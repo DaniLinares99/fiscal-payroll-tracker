@@ -962,7 +962,8 @@ function renderOncallView(es) {
           </form>
 
           <form id="week-shift-form" class="field-row" style="margin-bottom:0.85rem;padding:0.75rem;border-radius:12px;background:rgba(16,185,129,0.06);border:1px solid var(--border-accent);">
-            <div class="field" style="margin-bottom:0;"><label>⚡ ${es ? "Inicio semana completa (7 días · 08:00→07:59)" : "Full 7-day week start (08:00→07:59)"}</label><input id="wk-start-date" type="date" required value="${today}"/></div>
+            <div class="field" style="margin-bottom:0;"><label>⚡ ${es ? "Inicio semana completa (7 días)" : "Full 7-day week start"}</label><input id="wk-start-date" type="date" required value="${today}"/></div>
+            <div class="field" style="margin-bottom:0;"><label>🕒 ${es ? "Hora de inicio" : "Start time"}</label><input id="wk-start-time" type="time" required value="00:00"/></div>
             <button class="btn btn-primary btn-sm" type="submit">📅 ${es ? "Añadir semana (7 días)" : "Add full week (7d)"}</button>
           </form>
 
@@ -2212,7 +2213,8 @@ function renderApp() {
     wkForm.onsubmit = async (e) => {
       e.preventDefault();
       const startStr = document.getElementById("wk-start-date").value;
-      const startDt = new Date(`${startStr}T08:00:00`);
+      const startTime = (document.getElementById("wk-start-time")?.value || "00:00").slice(0, 5);
+      const startDt = new Date(`${startStr}T${startTime}:00`);
       const endDt = new Date(startDt.getTime() + 7 * 24 * 3600 * 1000 - 60 * 1000);
       await withBusy(e.submitter, es ? "Añadiendo…" : "Adding…", async () => {
         try {
@@ -2223,7 +2225,7 @@ function renderApp() {
               starts_at: startDt.toISOString(),
               ends_at: endDt.toISOString(),
               source: "manual",
-              notes: es ? "Semana completa (7 días)" : "Full week (7 days)",
+              notes: es ? `Semana completa (7 días · inicio ${startTime})` : `Full week (7 days · start ${startTime})`,
             }),
           });
           await loadWorkspace(); render();
