@@ -378,6 +378,68 @@ def test_savings_income_base_brackets_and_loss_offset() -> None:
     assert bd_loss.savings_taxable_base == Decimal("750.00")
     assert bd_loss.savings_base_tax == Decimal("142.50")
 
+    # Verify annual PDF & XLSX reports include Level 7 Savings Base summary lines
+    import io
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from openpyxl import load_workbook
+
+    from src.engine import compute_fiscal_summary
+    from src.models import PayrollRead, UserProfileRead
+    from src.report import generate_annual_fiscal_report_pdf, generate_annual_fiscal_report_xlsx
+
+    uid = uuid4()
+    now = datetime.now(UTC)
+    payrolls = [
+        PayrollRead(
+            id=uuid4(),
+            user_id=uid,
+            company_name="ACME S.L.",
+            company_cif="B12345678",
+            employee_nif="12345678Z",
+            year=2026,
+            month=m,
+            is_extra_pay=False,
+            gross_salary=Decimal("3333.33"),
+            ss_contribution=Decimal("211.67"),
+            irpf_rate=Decimal("18.00"),
+            irpf_amount=Decimal("600.00"),
+            net_salary=Decimal("2521.66"),
+            source_filename=f"p{m}.pdf",
+            document_sha256="b" * 64,
+            created_at=now,
+        )
+        for m in range(1, 13)
+    ]
+    sav_ded = TaxDeductionsInput(
+        savings_interest_dividends_eur=Decimal("10000.00"),
+        savings_withholdings_eur=Decimal("1900.00"),
+    )
+    summary = compute_fiscal_summary(
+        payrolls,
+        year=2026,
+        autonomous_region="Madrid",
+        tax_deductions=sav_ded,
+    )
+    profile = UserProfileRead(
+        user_id=uid,
+        email="tester@fiscaltracker.es",
+        full_name="Tester Ahorro",
+        nif="12345678Z",
+        annual_payments=12,
+        autonomous_region="Madrid",
+        created_at=now,
+    )
+    pdf_bytes = generate_annual_fiscal_report_pdf(profile, summary, payrolls)
+    xlsx_bytes = generate_annual_fiscal_report_xlsx(profile, summary, payrolls)
+    assert pdf_bytes.startswith(b"%PDF")
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws_ded = wb["Deducciones_Renta"]
+    concepts = [row[1] for row in ws_ded.iter_rows(values_only=True)]
+    assert "Cuota Base del Ahorro (19%-30%)" in concepts
+    assert "Retenciones Base del Ahorro aplicadas" in concepts
+
 
 def test_uptimerobot_health_register_head_and_blog_routes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

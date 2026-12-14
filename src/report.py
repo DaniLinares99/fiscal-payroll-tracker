@@ -253,6 +253,34 @@ def generate_annual_fiscal_report_pdf(
             new_x=XPos.LMARGIN,
             new_y=YPos.NEXT,
         )
+        sav_base = Decimal(str(bd.get("savings_taxable_base", "0.00")))
+        sav_tax = Decimal(str(bd.get("savings_base_tax", "0.00")))
+        sav_wh = Decimal(str(bd.get("savings_withholdings_applied", "0.00")))
+        if sav_base > Decimal("0.00") or sav_wh > Decimal("0.00"):
+            pdf.set_font("Helvetica", "", 9.5)
+            pdf.cell(125, 6.5, "Cuota Base del Ahorro (19%-30%)", border="B")
+            pdf.set_font("Helvetica", "B", 9.5)
+            pdf.cell(
+                0,
+                6.5,
+                _safe_latin1(_fmt_eur(sav_tax)),
+                border="B",
+                align="R",
+                new_x=XPos.LMARGIN,
+                new_y=YPos.NEXT,
+            )
+            pdf.set_font("Helvetica", "", 9.5)
+            pdf.cell(125, 6.5, "Retenciones Base del Ahorro aplicadas", border="B")
+            pdf.set_font("Helvetica", "B", 9.5)
+            pdf.cell(
+                0,
+                6.5,
+                _safe_latin1(f"-{_fmt_eur(sav_wh)}"),
+                border="B",
+                align="R",
+                new_x=XPos.LMARGIN,
+                new_y=YPos.NEXT,
+            )
         pdf.set_font("Helvetica", "", 9)
         for item in bd.get("applied_items", [])[:15]:
             lbl = f"[{item.get('level', '')}] {item.get('label', '')}"[:65]
@@ -429,6 +457,27 @@ def generate_annual_fiscal_report_xlsx(
                     str(item.get("label", "")),
                     str(item.get("legal_ref", "")),
                     float(Decimal(str(item.get("deducted_base_or_quota", "0.00")))),
+                ]
+            )
+        bd_xl = summary.deductions_breakdown
+        sav_base_xl = Decimal(str(bd_xl.get("savings_taxable_base", "0.00")))
+        sav_tax_xl = Decimal(str(bd_xl.get("savings_base_tax", "0.00")))
+        sav_wh_xl = Decimal(str(bd_xl.get("savings_withholdings_applied", "0.00")))
+        if sav_base_xl > Decimal("0.00") or sav_wh_xl > Decimal("0.00"):
+            ws_ded.append(
+                [
+                    "7. Base del Ahorro",
+                    "Cuota Base del Ahorro (19%-30%)",
+                    "Arts. 49 y 66 LIRPF",
+                    float(sav_tax_xl),
+                ]
+            )
+            ws_ded.append(
+                [
+                    "7. Base del Ahorro",
+                    "Retenciones Base del Ahorro aplicadas",
+                    "Retenciones capital mobiliario",
+                    float(-sav_wh_xl),
                 ]
             )
         ws_ded.column_dimensions["A"].width = 24
