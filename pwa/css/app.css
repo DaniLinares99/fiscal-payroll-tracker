@@ -357,11 +357,16 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
 .detail-item span { display: block; font-size: 0.72rem; color: var(--muted); }
 .detail-item strong { font-size: 0.96rem; }
 
-.badge-ok { background: rgba(16, 185, 129, 0.16); color: var(--emerald-bright); padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
-.badge-info { background: rgba(59, 130, 246, 0.18); color: #93C5FD; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
-.badge-warn { background: rgba(245, 158, 11, 0.18); color: #FCD34D; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
-.badge-err { background: rgba(239, 68, 68, 0.18); color: #FCA5A5; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
-.badge-muted { background: rgba(148, 163, 184, 0.16); color: #CBD5E1; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
+[class^="badge-"] {
+  display: inline-flex; align-items: center; gap: 0.25rem;
+  padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.72rem;
+  font-weight: 700; line-height: 1.2; white-space: nowrap; max-width: 100%;
+}
+.badge-ok { background: rgba(16, 185, 129, 0.16); color: var(--emerald-bright); }
+.badge-info { background: rgba(59, 130, 246, 0.18); color: #93C5FD; }
+.badge-warn { background: rgba(245, 158, 11, 0.18); color: #FCD34D; }
+.badge-err { background: rgba(239, 68, 68, 0.18); color: #FCA5A5; }
+.badge-muted { background: rgba(148, 163, 184, 0.16); color: #CBD5E1; }
 
 .bottom-nav { display: none; }
 .mobile-only { display: none; }
@@ -401,6 +406,7 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
   .main-area { padding: 0.85rem 0.9rem calc(6.2rem + env(safe-area-inset-bottom)); }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.65rem; }
   .kpi-val { font-size: 1.15rem; }
+  .kpi-sub [class^="badge-"] { font-size: 0.66rem; padding: 0.16rem 0.45rem; }
   .bottom-nav {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 0.15rem;
     position: fixed; bottom: 0; left: 0; right: 0; z-index: 40;
