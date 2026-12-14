@@ -1555,12 +1555,8 @@ function renderPayrollsView(es) {
             <div class="dropzone" id="pdf-drop">
               <input id="pdf-files" type="file" accept=".pdf" multiple/>
               <div class="dropzone-title">📤 ${es ? "Arrastra aquí tus nóminas en PDF o pulsa para seleccionar" : "Drag & drop PDF payslips or click to browse"}</div>
-              <div class="dropzone-sub" id="pdf-file-names">${es ? "🔒 Tu PDF se procesa en memoria y se descarta al instante. Si un formato falla localmente, usamos IA sobre texto anonimizado sin NIF ni nombre." : "🔒 Parsed in memory & discarded immediately. Unknown layouts fall back to AI on anonymized text (no NIF/name)."}</div>
+              <div class="dropzone-sub" id="pdf-file-names">${es ? "🔒 Solo PDFs digitales: se procesan en memoria y se descartan al instante (nunca imágenes). Si un formato falla localmente, usamos IA solo sobre texto anonimizado." : "🔒 Digital PDFs only: parsed in memory & discarded immediately (no images). Unknown layouts use AI only on anonymized text."}</div>
             </div>
-            <label class="ded-check" style="margin-top:0.65rem;">
-              <input type="checkbox" id="pdf-allow-ocr"/>
-              <span>🤖 ${es ? "Si el PDF es escaneado o foto (sin texto), autorizo lectura OCR con Gemini IA." : "If PDF is scanned/image-only, allow Gemini AI OCR fallback."}</span>
-            </label>
             <div style="display:flex;gap:0.55rem;flex-wrap:wrap;margin-top:0.75rem;">
               <button class="btn btn-primary btn-sm" type="submit">📤 ${es ? "Procesar lote PDF" : "Process PDF batch"}</button>
               ${state.providers.google_drive_enabled ? `<button type="button" id="drive-picker-btn" class="btn btn-google btn-sm">${GOOGLE_G_SVG} ${es ? "Importar desde Google Drive" : "Import from Google Drive"}</button>` : ""}
@@ -2557,8 +2553,6 @@ function renderApp() {
       if (!files.length) return toast(es ? "Selecciona uno o más PDFs." : "Select one or more PDF files.", "warn");
       const fd = new FormData();
       for (const f of files) fd.append("files", f);
-      const allowOcr = Boolean(document.getElementById("pdf-allow-ocr")?.checked);
-      fd.append("allow_ai_ocr", allowOcr ? "true" : "false");
       await withBusy(e.submitter, es ? "Procesando PDFs…" : "Processing PDFs…", async () => {
         try {
           const res = await api("/api/v1/payrolls/upload", { method: "POST", body: fd });

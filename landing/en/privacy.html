@@ -40,7 +40,7 @@
       <li><strong>Account profile:</strong> name, email address, Spanish NIF/NIE (used strictly for mod-23 ownership verification to block third-party PDFs), Autonomous Region, payment schedule, and optional tax flags (Beckham Law / dependents).</li>
       <li><strong>Structured payroll figures:</strong> gross salary, Social Security contributions, IRPF rate/amount, net salary, period, and employer name.</li>
       <li><strong>Never stored:</strong> original PDF binaries are parsed strictly in volatile RAM and discarded immediately — never written to disk or object storage. Zero advertising cookies or third-party trackers.</li>
-      <li><strong>Optional Zero-PII AI fallback:</strong> standard payslips are extracted 100% locally inside our EU server. When an unknown layout requires fallback, personal identifiers (NIF/NIE, full name, IBAN, Social Security number, email, address) are redacted locally before ephemeral JSON extraction via Gemini API; image-only PDFs (OCR) are never sent unless explicitly authorized via checkbox.</li>
+      <li><strong>Optional Zero-PII AI fallback:</strong> standard digital PDFs are extracted 100% locally inside our EU server. When an unknown digital PDF layout requires fallback, personal identifiers (NIF/NIE, full name, IBAN, Social Security number, email, address) are redacted locally before ephemeral JSON extraction via Gemini API; raw PDF binaries and images/scans are never transmitted.</li>
     </ul>
 
     <h2>3. EU Data Residency &amp; Security Controls</h2>

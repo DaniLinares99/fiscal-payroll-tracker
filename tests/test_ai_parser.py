@@ -224,68 +224,32 @@ def test_upload_unknown_layout_uses_zero_pii_gemini_and_returns_needs_review(
         _cleanup_client()
 
 
-def test_scanned_pdf_requires_ocr_consent_and_blocks_wrong_nif(
+def test_scanned_pdf_rejected_without_ai_and_blocks_wrong_nif(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _setup_client(tmp_path, monkeypatch, db_name="ocr_consent.db")
+    client = _setup_client(tmp_path, monkeypatch, db_name="digital_only.db")
     calls = 0
 
     async def fake_post(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
         nonlocal calls
         calls += 1
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {
-                                    "text": (
-                                        '{"company_name":"SCAN CORP S.L.",'
-                                        '"company_cif":"B11223344",'
-                                        '"year":2026,"month":6,"is_extra_pay":false,'
-                                        '"gross_salary":2500.0,"ss_contribution":160.0,'
-                                        '"irpf_rate":14.0,"irpf_amount":350.0,'
-                                        '"net_salary":1990.0,"flexible_exempt_amount":0.0}'
-                                    )
-                                }
-                            ]
-                        }
-                    }
-                ]
-            },
-        )
+        return httpx.Response(200, json={})
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
     try:
         hdr = _register_and_auth_header(client)
         blank_pdf = _make_pdf_bytes([])  # Simulates scanned image-only PDF (<40 chars text)
 
-        # Without allow_ai_ocr=true -> error prompting OCR consent, 0 Gemini calls
-        r_no_ocr = client.post(
+        # Scanned/image PDF is rejected cleanly with 0 Gemini calls (digital PDFs only)
+        r_scan = client.post(
             "/api/v1/payrolls/upload",
             headers=hdr,
-            data={"allow_ai_ocr": "false"},
             files={"files": ("escaneada.pdf", blank_pdf, "application/pdf")},
         )
-        assert r_no_ocr.status_code == 200
-        assert r_no_ocr.json()["results"][0]["status"] == "error"
-        assert "escaneado" in r_no_ocr.json()["results"][0]["detail"].lower()
+        assert r_scan.status_code == 200
+        assert r_scan.json()["results"][0]["status"] == "error"
+        assert "pdf digital" in r_scan.json()["results"][0]["detail"].lower()
         assert calls == 0
-
-        # With allow_ai_ocr=true -> Gemini inline_data OCR -> needs_review
-        r_ocr = client.post(
-            "/api/v1/payrolls/upload",
-            headers=hdr,
-            data={"allow_ai_ocr": "true"},
-            files={"files": ("escaneada.pdf", blank_pdf, "application/pdf")},
-        )
-        assert r_ocr.status_code == 200
-        entry = r_ocr.json()["results"][0]
-        assert entry["status"] == "needs_review"
-        assert entry["draft"]["company_name"] == "SCAN CORP S.L."
-        assert calls == 1
 
         # Wrong-person NIF PDF is strictly blocked even if layout is unknown
         other_nif_pdf = _make_pdf_bytes([
@@ -302,7 +266,7 @@ def test_scanned_pdf_requires_ocr_consent_and_blocks_wrong_nif(
         assert r_wrong.status_code == 200
         assert r_wrong.json()["results"][0]["status"] == "error"
         assert "NIF/NIE" in r_wrong.json()["results"][0]["detail"]
-        assert calls == 1
+        assert calls == 0
     finally:
         _cleanup_client()
 
@@ -468,7 +432,6 @@ def test_encrypted_pdf_returns_friendly_password_notice_without_ai(
         r = client.post(
             "/api/v1/payrolls/upload",
             headers=hdr,
-            data={"allow_ai_ocr": "true"},
             files={"files": ("cifrada.pdf", dummy_pdf, "application/pdf")},
         )
         assert r.status_code == 200

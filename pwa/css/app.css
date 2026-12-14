@@ -405,8 +405,9 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
   .mobile-only { display: inline-flex; }
   .main-area { padding: 0.85rem 0.9rem calc(6.2rem + env(safe-area-inset-bottom)); }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.65rem; }
+  .kpi-card { padding: 0.8rem 0.85rem; }
   .kpi-val { font-size: 1.15rem; }
-  .kpi-sub [class^="badge-"] { font-size: 0.66rem; padding: 0.16rem 0.45rem; }
+  .kpi-card [class*="badge-"] { font-size: 0.62rem; padding: 0.14rem 0.42rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .bottom-nav {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 0.15rem;
     position: fixed; bottom: 0; left: 0; right: 0; z-index: 40;

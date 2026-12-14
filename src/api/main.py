@@ -1220,7 +1220,6 @@ def create_app() -> FastAPI:
     @app.post("/api/v1/payrolls/upload")
     async def upload_payroll_pdfs(
         files: list[UploadFile] = File(...),
-        allow_ai_ocr: bool = Form(default=False),
         ctx: AuthContext = Depends(get_auth_context),
         payroll_repo: PayrollRepository = Depends(get_payroll_repo),
         user_repo: UserRepository = Depends(get_user_repo),
@@ -1325,10 +1324,8 @@ def create_app() -> FastAPI:
                         )
                         ai_candidate = await parse_payroll_with_gemini(
                             text=raw_text,
-                            pdf_bytes=raw if allow_ai_ocr else None,
                             filename=fname,
                             document_sha256=document_sha256,
-                            allow_scanned_ocr=allow_ai_ocr,
                             api_key=ctx.settings.resolved_gemini_api_key,
                             model=ctx.settings.gemini_model,
                         )

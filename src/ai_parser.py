@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import re
@@ -22,7 +21,6 @@ logger = logging.getLogger(__name__)
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 _MAX_CACHE_ENTRIES = 128
 _MAX_PROMPT_CHARS = 12_000
-_MAX_INLINE_PDF_BYTES = 4_500_000
 
 _AI_CACHE: OrderedDict[str, ParsedPayroll] = OrderedDict()
 
@@ -211,15 +209,13 @@ def _build_validated_payroll(
 async def parse_payroll_with_gemini(
     *,
     text: str,
-    pdf_bytes: bytes | None = None,
     filename: str = "nomina.pdf",
     document_sha256: str = "",
-    allow_scanned_ocr: bool = False,
     api_key: str | None = None,
     model: str | None = None,
     timeout_seconds: float = 12.0,
 ) -> ParsedPayroll:
-    """Run Level 2 Gemini extraction on anonymized payroll text (or OCR if consented)."""
+    """Run Level 2 Gemini extraction exclusively on locally anonymized digital PDF text."""
     employee_nif = extract_employee_nif(text) if text else None
 
     if document_sha256 and document_sha256 in _AI_CACHE:
@@ -244,31 +240,15 @@ async def parse_payroll_with_gemini(
         raise AIParseError("La lectura asistida por IA no está configurada en este entorno.")
 
     stripped_text = (text or "").strip()
-    parts: list[dict[str, Any]]
-    if len(stripped_text) >= 40:
-        anonymized = anonymize_payroll_text(stripped_text)
-        prompt_text = f"{_PROMPT_INSTRUCTIONS}\n\nTEXTO ANONIMIZADO DE LA NÓMINA:\n{anonymized}"
-        parts = [{"text": prompt_text}]
-    else:
-        if not allow_scanned_ocr or pdf_bytes is None:
-            raise AIParseError(
-                "El PDF parece escaneado (sin texto seleccionable). Marca el consentimiento "
-                "OCR con IA o introduce los datos manualmente."
-            )
-        if len(pdf_bytes) > _MAX_INLINE_PDF_BYTES:
-            raise AIParseError(
-                "El PDF escaneado supera el límite de 4,5 MB para OCR asistido. "
-                "Rellena los datos manualmente."
-            )
-        encoded_pdf = base64.b64encode(pdf_bytes).decode("ascii")
-        ocr_prompt = (
-            f"{_PROMPT_INSTRUCTIONS}\n\nExtrae los valores numéricos fiscales del PDF "
-            "adjunto ignorando datos personales."
+    if len(stripped_text) < 40:
+        raise AIParseError(
+            "Este PDF parece una imagen o documento escaneado sin texto seleccionable. "
+            "Sube el PDF digital descargado de tu empresa o introduce los datos en Registro Manual."
         )
-        parts = [
-            {"text": ocr_prompt},
-            {"inline_data": {"mime_type": "application/pdf", "data": encoded_pdf}},
-        ]
+
+    anonymized = anonymize_payroll_text(stripped_text)
+    prompt_text = f"{_PROMPT_INSTRUCTIONS}\n\nTEXTO ANONIMIZADO DE LA NÓMINA:\n{anonymized}"
+    parts: list[dict[str, Any]] = [{"text": prompt_text}]
 
     endpoint = f"{_GEMINI_API_BASE}/{resolved_model}:generateContent"
     request_body: dict[str, Any] = {
