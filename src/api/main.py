@@ -150,6 +150,7 @@ class LocalHolidaysUpdateRequest(BaseModel):
 
 class EmailOnlyRequest(BaseModel):
     email: EmailStr
+    website: str = Field(default="", max_length=128)  # Anti-bot honeypot field
 
 
 class FiscalExplainRequest(BaseModel):
@@ -177,19 +178,25 @@ class TotpLoginVerifyRequest(BaseModel):
 
 
 class ProfileUpdateRequest(BaseModel):
-    full_name: str | None = None
-    nif: str | None = None
+    full_name: str | None = Field(default=None, min_length=2, max_length=150)
+    nif: str | None = Field(default=None, min_length=9, max_length=16)
     annual_payments: Literal[12, 14] | None = None
-    autonomous_region: str | None = None
+    autonomous_region: str | None = Field(default=None, max_length=64)
     is_beckham_regime: bool | None = None
     dependents_count: int | None = Field(default=None, ge=0, le=10)
 
 
 class SimulateRequest(BaseModel):
     year: int = Field(ge=2000, le=2100)
-    salary_change_pct: Decimal = Decimal("0.00")
-    extra_bonus_eur: Decimal = Decimal("0.00")
-    custom_irpf_rate_pct: Decimal | None = None
+    salary_change_pct: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("-90"), le=Decimal("500")
+    )
+    extra_bonus_eur: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), le=Decimal("5000000.00")
+    )
+    custom_irpf_rate_pct: Decimal | None = Field(
+        default=None, ge=Decimal("0.00"), le=Decimal("55.00")
+    )
 
 
 class OfferCompareRequest(BaseModel):
@@ -273,6 +280,15 @@ def create_app() -> FastAPI:
     async def add_security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
+        # Force HTTPS redirect in production if reverse proxy forwarded plain HTTP
+        if (
+            is_prod
+            and request.url.path != "/health"
+            and request.headers.get("x-forwarded-proto", "").lower() == "http"
+        ):
+            https_url = str(request.url.replace(scheme="https"))
+            return RedirectResponse(url=https_url, status_code=status.HTTP_301_MOVED_PERMANENTLY)
+
         # Strict CSRF Origin/Referer validation on cookie-authenticated API mutations
         if (
             request.method in {"POST", "PUT", "PATCH", "DELETE"}
@@ -447,6 +463,8 @@ def create_app() -> FastAPI:
         payload: EmailOnlyRequest,
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, bool]:
+        if payload.website.strip():
+            return {"ok": True}
         email_norm = str(payload.email).lower().strip()
         scope = f"magic:{email_norm}"
         try:
@@ -515,6 +533,11 @@ def create_app() -> FastAPI:
         response: Response,
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, Any]:
+        if payload.website.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Solicitud rechazada por verificación anti-bot.",
+            )
         client_ip = request.client.host if request.client else "unknown"
         reg_scope = f"reg:{client_ip}"
         try:
@@ -606,6 +629,8 @@ def create_app() -> FastAPI:
         payload: EmailOnlyRequest,
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, bool]:
+        if payload.website.strip():
+            return {"ok": True}
         scope = f"resend:{str(payload.email).lower().strip()}"
         try:
             user_repo.check_rate_limit(scope)
@@ -629,6 +654,8 @@ def create_app() -> FastAPI:
         payload: EmailOnlyRequest,
         user_repo: UserRepository = Depends(get_user_repo),
     ) -> dict[str, bool]:
+        if payload.website.strip():
+            return {"ok": True}
         scope = f"forgot:{str(payload.email).lower().strip()}"
         try:
             user_repo.check_rate_limit(scope)

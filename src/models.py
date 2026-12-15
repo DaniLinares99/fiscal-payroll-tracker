@@ -425,6 +425,7 @@ class UserRegisterSchema(BaseModel):
     autonomous_region: str = Field(default="Estatal (Referencia)", max_length=64)
     is_beckham_regime: bool = Field(default=False)
     dependents_count: int = Field(default=0, ge=0, le=10)
+    website: str = Field(default="", max_length=128)  # Anti-bot honeypot field
 
     @field_validator("nif")
     @classmethod

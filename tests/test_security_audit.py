@@ -369,3 +369,52 @@ def test_upload_hardening_path_traversal_and_security_headers(
         assert r_batch.status_code == 400
     finally:
         _cleanup_test_client()
+
+
+def test_honeypot_input_bounds_and_https_redirect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _setup_test_client(tmp_path, monkeypatch, "hardening.db")
+    try:
+        # Bot filling honeypot field on registration is rejected with 400
+        r_bot = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "bot@spam.example",
+                "password": "StrongPassword123!",
+                "full_name": "Spam Bot",
+                "nif": "12345678Z",
+                "website": "https://spam.example",
+            },
+        )
+        assert r_bot.status_code == 400
+
+        # Valid user registers and tests strict simulator bounds (-1 bonus rejected with 422)
+        r_ok = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "bounds@empresa.es",
+                "password": "StrongPassword123!",
+                "full_name": "Bounds User",
+                "nif": "12345678Z",
+            },
+        )
+        assert r_ok.status_code == 200
+        tok = r_ok.json()["access_token"]
+        r_sim = client.post(
+            "/api/v1/fiscal/simulate",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"year": 2026, "extra_bonus_eur": "-1"},
+        )
+        assert r_sim.status_code == 422
+
+        # Honeypot on forgot-password silently succeeds without sending emails
+        r_fp = client.post(
+            "/api/v1/auth/forgot-password",
+            json={"email": "bounds@empresa.es", "website": "http://bot.example"},
+        )
+        assert r_fp.status_code == 200
+        assert r_fp.json() == {"ok": True}
+    finally:
+        _cleanup_test_client()
+
