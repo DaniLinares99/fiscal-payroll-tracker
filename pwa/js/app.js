@@ -1705,6 +1705,14 @@ function renderProfileView(es) {
           </div>
           <button id="open-del-account" class="btn btn-danger btn-sm">🗑️ ${es ? "Eliminar cuenta y todos mis datos" : "Delete account and all my data"}</button>
         </div>
+        <hr style="border:none;border-top:1px solid var(--border);"/>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
+          <div style="flex:1;min-width:240px;">
+            <strong>🧩 ${es ? "Tracker FinTech Suite" : "Tracker FinTech Suite"}</strong>
+            <p style="font-size:0.84rem;color:var(--muted);margin-top:0.2rem;">${es ? "Simula hipotecas, gastos de compra en las 19 CCAA, amortización anticipada y alquiler con nuestra app hermana HomeTracker." : "Simulate Spanish mortgages, regional buying costs, early repayment and rentals with our sibling app HomeTracker."}</p>
+          </div>
+          <a class="btn btn-secondary btn-sm" href="${es ? "https://hometracker.es" : "https://hometracker.es/en/"}" target="_blank" rel="noopener">🏠 HomeTracker ↗</a>
+        </div>
       </div>
     </div>` : ""}`;
 }
@@ -1920,6 +1928,10 @@ function renderApp() {
       </div>
       ${navs.map(([id, icon, lbl]) => `<button class="nav-item ${state.view === id ? "active" : ""}" data-nav="${id}">${icon} ${lbl}</button>`).join("")}
       <div style="margin-top:auto;display:grid;gap:0.45rem;">
+        <a class="suite-link" href="${es ? "https://hometracker.es" : "https://hometracker.es/en/"}" target="_blank" rel="noopener">
+          <span class="suite-tag">TRACKER SUITE</span>
+          <span>🏠 HomeTracker · ${es ? "Hipotecas" : "Mortgages"} ↗</span>
+        </a>
         ${state.installPrompt ? `<button id="install-pwa-btn" class="btn btn-secondary btn-sm" style="width:100%;">📲 ${es ? "Instalar App" : "Install App"}</button>` : ""}
         <button id="exit-btn" class="btn btn-danger btn-sm" style="width:100%;">${state.isDemo ? (es ? "Salir de Demo" : "Exit Demo") : (es ? "Cerrar sesión" : "Sign out")}</button>
       </div>
