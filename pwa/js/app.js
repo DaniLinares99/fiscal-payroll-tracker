@@ -1650,14 +1650,14 @@ function renderProfileView(es) {
   const u = state.user;
   const isAdmin = !state.isDemo && u.role === "admin";
   return `
-    <div class="grid-2">
+    <div class="sec-grid">
       <div class="panel" style="margin-bottom:0;">
-        <div class="panel-head">
+        <div class="panel-header">
           <div>
-            <h3>👤 ${es ? "Perfil y Preferencias" : "Profile & Preferences"}</h3>
-            <div class="panel-sub"><span class="sensitive">${esc(u.email)}</span> · NIF <strong class="sensitive" style="color:var(--text);">${esc(u.nif)}</strong> · 2FA: <strong>${u.totp_enabled ? (es ? "✅ Activo" : "✅ Enabled") : (es ? "⏳ Inactivo" : "⏳ Off")}</strong></div>
+            <h3 class="panel-title">👤 ${es ? "Perfil y Preferencias" : "Profile & Preferences"}</h3>
+            <p class="panel-sub"><span class="sensitive">${esc(u.email)}</span> · NIF <strong class="sensitive" style="color:var(--text);">${esc(u.nif)}</strong> · 2FA: <strong>${u.totp_enabled ? (es ? "✅ Activo" : "✅ Enabled") : (es ? "⏳ Inactivo" : "⏳ Off")}</strong></p>
           </div>
-          <span class="badge-ok">${isAdmin ? "ADMIN · RLS" : "RLS · AES-256"}</span>
+          <span class="badge-green">${isAdmin ? "ADMIN · RLS" : "RLS · AES-256"}</span>
         </div>
         ${!state.isDemo ? `
           <form id="prof-form">
@@ -1670,9 +1670,9 @@ function renderProfileView(es) {
               <div class="field"><label>${es ? "Descendientes a cargo" : "Dependents"}</label><input id="pf-dep" type="number" min="0" max="10" value="${u.dependents_count || 0}"/></div>
               <div class="field"><label>${es ? "Régimen Ley Beckham (24%)" : "Beckham Regime (24%)"}</label><select id="pf-beck"><option value="0" ${!u.is_beckham_regime ? "selected" : ""}>No</option><option value="1" ${u.is_beckham_regime ? "selected" : ""}>Sí</option></select></div>
             </div>
-            <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
+            <div style="display:flex;gap:0.55rem;flex-wrap:wrap;margin-top:0.25rem;">
               <button class="btn btn-primary btn-sm" type="submit">💾 ${es ? "Actualizar perfil" : "Save profile"}</button>
-              <button id="replay-tour-btn" type="button" class="btn btn-secondary btn-sm">🧭 ${es ? "Ver visita guiada" : "Replay tour"}</button>
+              <button id="replay-tour-btn" type="button" class="btn btn-sm">🧭 ${es ? "Ver visita guiada" : "Replay tour"}</button>
             </div>
           </form>
         ` : ""}
@@ -1680,35 +1680,35 @@ function renderProfileView(es) {
 
       ${!state.isDemo ? `
       <div class="panel" style="margin-bottom:0;">
-        <div class="panel-head">
+        <div class="panel-header">
           <div>
-            <h3>🔑 ${es ? "Cambiar Contraseña" : "Change Password"}</h3>
-            <div class="panel-sub">${es ? "Cifrado seguro con Argon2 / bcrypt y rotación de sesión." : "Secure password hashing with automatic session rotation."}</div>
+            <h3 class="panel-title">🔑 ${es ? "Cambiar Contraseña" : "Change Password"}</h3>
+            <p class="panel-sub">${es ? "Cifrado seguro con Argon2 / bcrypt y rotación automática de sesión." : "Secure password hashing with automatic session rotation."}</p>
           </div>
         </div>
         <form id="pwd-form">
           <div class="field"><label>${es ? "Contraseña actual" : "Current password"}</label><input id="pw-cur" type="password" placeholder="${es ? "Tu contraseña actual" : "Current password"}" required/></div>
           <div class="field"><label>${es ? "Nueva contraseña (mín. 8 caracteres)" : "New password (min 8 chars)"}</label><input id="pw-new" type="password" minlength="8" required/></div>
           <div class="field"><label>${es ? "Confirmar nueva contraseña" : "Confirm new password"}</label><input id="pw-conf" type="password" minlength="8" required/></div>
-          <button class="btn btn-secondary btn-sm" type="submit">🔐 ${es ? "Actualizar contraseña" : "Update password"}</button>
+          <button class="btn btn-sm" type="submit">🔐 ${es ? "Actualizar contraseña" : "Update password"}</button>
         </form>
       </div>` : ""}
     </div>
 
     ${!state.isDemo ? `
-    <div class="panel" style="margin-top:1rem;">
-      <div class="panel-head">
+    <div class="panel">
+      <div class="panel-header">
         <div>
-          <h3>🛡️ ${es ? "Sesiones Activas, 2FA y Privacidad Zero-PII" : "Active Sessions, 2FA & Zero-PII Privacy"}</h3>
-          <div class="panel-sub">${es ? "Aislamiento por fila en PostgreSQL (RLS), cookies HttpOnly SameSite=Lax y lectura de nóminas 100 % en RAM." : "PostgreSQL Row-Level Security (RLS), HttpOnly SameSite=Lax cookies and 100% in-RAM PDF parsing."}</div>
+          <h3 class="panel-title">🛡️ ${es ? "Sesiones Activas, 2FA y Privacidad Zero-PII" : "Active Sessions, 2FA & Zero-PII Privacy"}</h3>
+          <p class="panel-sub">${es ? "Aislamiento por fila en PostgreSQL (RLS), cookies HttpOnly SameSite=Lax y lectura de nóminas 100 % en RAM." : "PostgreSQL Row-Level Security (RLS), HttpOnly SameSite=Lax cookies and 100% in-RAM PDF parsing."}</p>
         </div>
       </div>
-      <div style="display:flex;gap:0.65rem;flex-wrap:wrap;margin-bottom:0.85rem;">
-        <button id="sec-logout-btn" type="button" class="btn btn-secondary btn-sm">🚪 ${es ? "Cerrar sesión actual" : "Sign out current session"}</button>
-        <button id="logout-all-btn" type="button" class="btn btn-secondary btn-sm">🔒 ${es ? "Cerrar todas las sesiones activas" : "Sign out all sessions"}</button>
+      <div style="display:flex;gap:0.6rem;flex-wrap:wrap;margin-bottom:0.85rem;">
+        <button id="sec-logout-btn" type="button" class="btn btn-sm">🚪 ${es ? "Cerrar sesión actual" : "Sign out current session"}</button>
+        <button id="logout-all-btn" type="button" class="btn btn-sm">🔒 ${es ? "Cerrar todas las sesiones activas" : "Sign out all sessions"}</button>
         ${!u.totp_enabled
           ? `<button id="setup-2fa-btn" type="button" class="btn btn-primary btn-sm">🔐 ${es ? "Configurar 2FA (TOTP)" : "Set up 2FA (TOTP)"}</button>`
-          : `<form id="dis-2fa-form" style="display:flex;gap:0.5rem;flex-wrap:wrap;"><input id="dis-2fa-code" placeholder="${es ? "Código 2FA para desactivar" : "2FA code to disable"}" style="height:36px;padding:0 0.7rem;border-radius:9px;border:1px solid var(--border-strong);background:var(--input-bg);color:var(--text);" required/><button class="btn btn-danger btn-sm" type="submit">🔓 ${es ? "Desactivar 2FA" : "Disable 2FA"}</button></form>`}
+          : `<form id="dis-2fa-form" style="display:flex;gap:0.5rem;flex-wrap:wrap;"><input id="dis-2fa-code" placeholder="${es ? "Código 2FA para desactivar" : "2FA code to disable"}" style="min-height:36px;padding:0 0.7rem;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.9);color:var(--text);" required/><button class="btn btn-danger btn-sm" type="submit">🔓 ${es ? "Desactivar 2FA" : "Disable 2FA"}</button></form>`}
       </div>
 
       ${state.totpSetup ? `
@@ -1731,31 +1731,29 @@ function renderProfileView(es) {
     </div>
 
     <div class="panel">
-      <h3>⚖️ ${es ? "Tus Derechos RGPD (Portabilidad y Derecho al Olvido)" : "Your GDPR Rights (Portability & Right to Erasure)"}</h3>
-      <div style="display:grid;gap:1rem;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
-          <div style="flex:1;min-width:240px;">
-            <strong>📦 ${es ? "Portabilidad de Datos (Art. 20 RGPD)" : "Data Portability (GDPR Art. 20)"}</strong>
-            <p style="font-size:0.84rem;color:var(--muted);margin-top:0.2rem;">${es ? "Descarga una copia estructurada en JSON de todos tus datos personales, nóminas, guardias, intervenciones y aportaciones a planes de pensiones." : "Download a structured JSON copy of your personal data, payslips, on-call shifts and pension contributions."}</p>
-          </div>
-          <a class="btn btn-secondary btn-sm" href="/api/v1/fiscal/export.json">📦 ${es ? "Exportar JSON (Art. 20 RGPD)" : "Export JSON (GDPR Art. 20)"}</a>
+      <div class="panel-header">
+        <h3 class="panel-title">⚖️ ${es ? "Tus Derechos RGPD (Portabilidad y Derecho al Olvido)" : "Your GDPR Rights (Portability & Right to Erasure)"}</h3>
+      </div>
+      <div class="gdpr-row">
+        <div>
+          <h4>📦 ${es ? "Portabilidad de Datos (Art. 20 RGPD)" : "Data Portability (GDPR Art. 20)"}</h4>
+          <p>${es ? "Descarga una copia estructurada en JSON de todos tus datos personales, nóminas, guardias, intervenciones y aportaciones a planes de pensiones." : "Download a structured JSON copy of your personal data, payslips, on-call shifts and pension contributions."}</p>
         </div>
-        <hr style="border:none;border-top:1px solid var(--border);"/>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
-          <div style="flex:1;min-width:240px;">
-            <strong style="color:#FCA5A5;">⚠️ ${es ? "Derecho al Olvido (Art. 17 RGPD)" : "Right to Erasure (GDPR Art. 17)"}</strong>
-            <p style="font-size:0.84rem;color:var(--muted);margin-top:0.2rem;">${es ? "Elimina permanentemente tu cuenta, sesiones, nóminas, guardias y pensiones de nuestra base de datos. Esta acción no se puede deshacer." : "Permanently deletes your account, sessions, payslips, shifts and pensions. This action cannot be undone."}</p>
-          </div>
-          <button id="open-del-account" class="btn btn-danger btn-sm">🗑️ ${es ? "Eliminar cuenta y todos mis datos" : "Delete account and all my data"}</button>
+        <a class="btn btn-sm" href="/api/v1/fiscal/export.json">📦 ${es ? "Exportar JSON (Art. 20 RGPD)" : "Export JSON (GDPR Art. 20)"}</a>
+      </div>
+      <div class="gdpr-row">
+        <div>
+          <h4 style="color:#FCA5A5;">⚠️ ${es ? "Derecho al Olvido (Art. 17 RGPD)" : "Right to Erasure (GDPR Art. 17)"}</h4>
+          <p>${es ? "Elimina permanentemente tu cuenta, sesiones, nóminas, guardias y pensiones de nuestra base de datos. Esta acción no se puede deshacer." : "Permanently deletes your account, sessions, payslips, shifts and pensions. This action cannot be undone."}</p>
         </div>
-        <hr style="border:none;border-top:1px solid var(--border);"/>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
-          <div style="flex:1;min-width:240px;">
-            <strong>🧩 ${es ? "Tracker FinTech Suite" : "Tracker FinTech Suite"}</strong>
-            <p style="font-size:0.84rem;color:var(--muted);margin-top:0.2rem;">${es ? "Simula hipotecas, gastos de compra en las 19 CCAA, amortización anticipada y alquiler con nuestra app hermana HomeTracker." : "Simulate Spanish mortgages, regional buying costs, early repayment and rentals with our sibling app HomeTracker."}</p>
-          </div>
-          <a class="btn btn-secondary btn-sm" href="${es ? "https://hometracker.es" : "https://hometracker.es/en/"}" target="_blank" rel="noopener">🏠 HomeTracker ↗</a>
+        <button id="open-del-account" class="btn btn-danger btn-sm">🗑️ ${es ? "Eliminar cuenta y todos mis datos" : "Delete account and all my data"}</button>
+      </div>
+      <div class="gdpr-row">
+        <div>
+          <h4>💼 ${es ? "Tracker FinTech Suite" : "Tracker FinTech Suite"}</h4>
+          <p>${es ? "Simula hipotecas, gastos de compra en las 19 CCAA, amortización anticipada y alquiler con nuestra app hermana HomeTracker." : "Simulate Spanish mortgages, regional buying costs, early repayment and rentals with our sibling app HomeTracker."}</p>
         </div>
+        <a class="btn btn-sm" href="${es ? "https://hometracker.es" : "https://hometracker.es/en/"}" target="_blank" rel="noopener noreferrer">HomeTracker ↗</a>
       </div>
     </div>` : ""}`;
 }
@@ -1962,76 +1960,88 @@ function renderApp() {
   else bodyHtml = renderProfileView(es);
 
   const navBtn = (id, icon, label, extraCls = "") =>
-    `<button type="button" class="nav-item ${extraCls} ${state.view === id ? "active" : ""}" data-nav="${id}"><span>${icon}</span><span>${label}</span></button>`;
+    `<button type="button" class="nav-btn ${extraCls} ${state.view === id ? "active" : ""}" data-nav="${id}"><span>${icon}</span><span>${label}</span></button>`;
+
+  const mobileTabs = [
+    ["dashboard", es ? "Inicio" : "Home", `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`],
+    ["payrolls", es ? "Nóminas" : "Payslips", `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`],
+    ["deductions", es ? "Renta" : "Renta", `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>`],
+    ["oncall", es ? "Guardias" : "On-Call", `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`],
+    ["profile", es ? "Cuenta" : "Account", `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`],
+  ];
 
   root.innerHTML = `
   <div class="app-shell">
-    <aside class="sidebar">
-      <div class="sidebar-brand">
-        <img src="/icon.svg" width="30" height="30" alt="FiscalTracker" style="border-radius:8px;flex-shrink:0;"/>
+    <aside class="sidebar" aria-label="${es ? "Navegación principal" : "Main navigation"}">
+      <div class="brand">
+        <img src="/icon.svg" alt="FiscalTracker"/>
         <div>
-          <div class="sidebar-brand-title">FiscalTracker</div>
-          <div class="sidebar-brand-sub">${es ? "Copiloto Fiscal ES" : "Spanish Tax Copilot"}</div>
+          <span class="brand-title">FiscalTracker</span>
+          <span class="brand-sub">${es ? "Copiloto Fiscal ES" : "Spanish Tax Copilot"}</span>
         </div>
       </div>
 
-      <div class="nav-group-label">${es ? "MI FISCALIDAD" : "MY FINANCES"}</div>
-      ${navBtn("dashboard", "📊", es ? "Centro de Control + IA" : "Command Center + AI")}
+      <div class="nav-group-label">${es ? "Mi Fiscalidad" : "My Finances"}</div>
+      ${navBtn("dashboard", "🛡️", es ? "Centro de Control + IA" : "Command Center + AI")}
       ${navBtn("payrolls", "📄", es ? "Nóminas PDF" : "PDF Payslips")}
       ${navBtn("oncall", "⏱️", es ? "Guardias y Horas Extra" : "On-Call & Overtime")}
       ${navBtn("pensions", "🏦", es ? "Plan de Pensiones" : "Pension Plan")}
 
-      <div class="nav-group-label">${es ? "RENTA Y CALENDARIO" : "TAX & CALENDAR"}</div>
+      <div class="nav-separator" role="separator"></div>
+
+      <div class="nav-group-label">${es ? "Renta y Calendario" : "Tax & Calendar"}</div>
       ${navBtn("deductions", "🧾", es ? "Renta y Ayudas" : "Renta & Aids")}
       ${navBtn("calendar", "📅", es ? "Calendario Laboral" : "Labor Calendar")}
 
-      <div class="nav-group-label">${es ? "CUENTA Y AYUDA" : "ACCOUNT & HELP"}</div>
-      <button type="button" id="sidebar-tour-btn" class="nav-item"><span>🧭</span><span>${es ? "Guía y Ayuda" : "Guide & Help"}</span></button>
+      <div class="nav-separator" role="separator"></div>
+
+      <div class="nav-group-label">${es ? "Cuenta y Ayuda" : "Account & Help"}</div>
+      <button type="button" id="sidebar-tour-btn" class="nav-btn"><span>📚</span><span>${es ? "Guía y Ayuda" : "Guide & Help"}</span></button>
       ${navBtn("profile", "🛡️", es ? "Seguridad" : "Security")}
-      ${isAdmin ? `<hr class="nav-divider"/>${navBtn("admin", "⚙️", es ? "Panel Admin" : "Admin Panel", "nav-admin")}` : ""}
+      ${isAdmin ? `<div class="nav-separator" role="separator"></div>${navBtn("admin", "👑", es ? "Panel Admin" : "Admin Panel", "nav-admin")}` : ""}
 
       <div class="sidebar-footer">
-        <div class="suite-row">
+        <div class="suite-switcher">
           <span>Tracker Suite</span>
-          <a href="${es ? "https://hometracker.es" : "https://hometracker.es/en/"}" target="_blank" rel="noopener">HomeTracker ↗</a>
+          <a href="${es ? "https://hometracker.es" : "https://hometracker.es/en/"}" target="_blank" rel="noopener noreferrer">HomeTracker ↗</a>
         </div>
-        ${state.installPrompt ? `<button id="install-pwa-btn" type="button" class="btn btn-secondary btn-sm" style="width:100%;">📲 ${es ? "Instalar App" : "Install App"}</button>` : ""}
-        <button id="sidebar-account-btn" type="button" class="btn btn-secondary btn-sm" style="width:100%;" data-nav="profile">${es ? "Cuenta / RGPD" : "Account / GDPR"}</button>
-        ${state.isDemo ? `<button id="exit-btn" type="button" class="btn btn-danger btn-xs" style="width:100%;">${es ? "Salir de Demo" : "Exit Demo"}</button>` : ""}
+        ${state.installPrompt ? `<button id="install-pwa-btn" type="button" class="btn btn-sm" style="width:100%;">📲 ${es ? "Instalar App" : "Install App"}</button>` : ""}
+        <button id="sidebar-account-btn" type="button" class="btn btn-sm" style="width:100%;" data-nav="profile">${es ? "Cuenta / RGPD" : "Account / GDPR"}</button>
+        ${state.isDemo ? `<button id="exit-btn" type="button" class="btn btn-danger btn-sm" style="width:100%;">${es ? "Salir de Demo" : "Exit Demo"}</button>` : ""}
       </div>
     </aside>
 
-    <main class="main-area">
-      <header class="topbar-wrap">
-        <div class="topbar">
-          <div class="topbar-left">
-            <h2 class="topbar-title"><span>${activeNav[1]}</span><span>${activeNav[2]}</span></h2>
-          </div>
-          <div class="topbar-actions">
-            <select id="year-select" class="year-select" style="width:auto;margin-top:0;height:34px;padding:0.2rem 1.75rem 0.2rem 0.65rem;font-size:0.78rem;" aria-label="${es ? "Ejercicio fiscal" : "Fiscal year"}">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${y}</option>`; }).join("")}</select>
-            <button id="m-privacy-btn" type="button" class="topbar-icon-btn" title="${es ? "Modo Privacidad (tecla P)" : "Privacy Mode (P key)"}">${state.privacy ? "🙈" : "👁️"}</button>
-            <button id="m-lang-btn" type="button" class="topbar-icon-btn">${state.lang.toUpperCase()}</button>
-            ${isAdmin
-              ? `<button type="button" class="btn btn-primary topbar-cta desktop-only" data-nav="admin">⭐ Admin</button>`
-              : state.isDemo
-                ? `<button id="topbar-demo-exit" type="button" class="btn btn-primary topbar-cta desktop-only">🚀 ${es ? "Crear cuenta" : "Sign up"}</button>`
-                : `<button type="button" class="btn btn-primary topbar-cta desktop-only" data-nav="payrolls">＋ ${es ? "Nómina" : "Payslip"}</button>`}
-            <button id="m-exit-btn" type="button" class="topbar-icon-btn mobile-only" title="${state.isDemo ? (es ? "Salir de Demo" : "Exit Demo") : (es ? "Cerrar sesión" : "Sign out")}">🚪</button>
-          </div>
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <img class="topbar-logo-mobile" src="/icon.svg" alt="FiscalTracker"/>
+          <h1 class="topbar-title">${activeNav[1]} ${activeNav[2]}</h1>
         </div>
-        <div class="topbar-tabs" role="tablist" aria-label="${es ? "Navegación rápida de pestañas" : "Quick tab navigation"}">
-          ${quickTabs.map(([id, , , shortLbl]) => `<button type="button" role="tab" aria-selected="${state.view === id ? "true" : "false"}" class="tab-pill ${state.view === id ? "active" : ""}" data-nav="${id}">${shortLbl}</button>`).join("")}
+        <div class="topbar-actions">
+          <select id="year-select" class="year-select" aria-label="${es ? "Ejercicio fiscal" : "Fiscal year"}">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${y}</option>`; }).join("")}</select>
+          <button id="m-privacy-btn" type="button" class="btn btn-sm" title="${es ? "Modo Privacidad (tecla P)" : "Privacy Mode (P key)"}">${state.privacy ? "🙈" : "👁️"}</button>
+          <button id="m-lang-btn" type="button" class="btn btn-sm" title="${es ? "Cambiar idioma ES/EN" : "Switch language ES/EN"}">${state.lang.toUpperCase()}</button>
+          ${isAdmin
+            ? `<button type="button" class="btn btn-primary btn-sm desktop-only" data-nav="admin">👑 Admin</button>`
+            : state.isDemo
+              ? `<button id="topbar-demo-exit" type="button" class="btn btn-primary btn-sm desktop-only">🚀 ${es ? "Crear cuenta" : "Sign up"}</button>`
+              : `<button type="button" class="btn btn-primary btn-sm desktop-only" data-nav="payrolls">＋ ${es ? "Nómina" : "Payslip"}</button>`}
+          <button id="m-exit-btn" type="button" class="btn btn-sm mobile-only" title="${state.isDemo ? (es ? "Salir de Demo" : "Exit Demo") : (es ? "Cerrar sesión" : "Sign out")}">🚪</button>
         </div>
       </header>
 
-      <div class="content-container">
+      <div class="tab-pills" role="tablist" aria-label="${es ? "Accesos rápidos" : "Quick access"}">
+        ${quickTabs.map(([id, , , shortLbl]) => `<button type="button" role="tab" aria-selected="${state.view === id ? "true" : "false"}" class="tab-pill ${state.view === id ? "active" : ""}" data-nav="${id}">${shortLbl}</button>`).join("")}
+      </div>
+
+      <main class="content-wrap">
         ${state.isDemo ? `<div class="alert alert-ok">🧪 <strong>Sandbox Demo 2.0:</strong> ${es ? "Datos sintéticos en memoria (2 pagadores, guardia con discrepancia, comparativa interanual y plan de pensiones)." : "In-memory synthetic data (2 payers, on-call discrepancy, YoY history & pension plan)."}</div>` : ""}
         ${bodyHtml}
-      </div>
-    </main>
+      </main>
+    </div>
 
-    <nav class="bottom-nav">
-      ${navs.map(([id, icon, , shortLbl]) => `<button class="${state.view === id ? "active" : ""}" data-nav="${id}"><span>${icon}</span><span>${shortLbl}</span></button>`).join("")}
+    <nav class="bottom-nav" aria-label="${es ? "Navegación móvil" : "Mobile navigation"}">
+      ${mobileTabs.map(([id, lbl, svg]) => `<button type="button" class="${state.view === id ? "active" : ""}" data-nav="${id}">${svg}<span>${lbl}</span></button>`).join("")}
     </nav>
   </div>
   ${renderModals(es)}`;
