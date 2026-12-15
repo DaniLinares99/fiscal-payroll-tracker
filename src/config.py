@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = Field(default="")
     gemini_model: str = Field(default="gemini-2.5-flash-lite")
     ai_parser_daily_limit: int = Field(default=15, ge=1, le=200)
+    ai_advisor_daily_limit: int = Field(default=5, ge=1, le=100)
 
     # Monetization & Feature Flags (inactive by default when billing_enabled=False)
     billing_enabled: bool = Field(default=False)

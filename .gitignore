@@ -49,7 +49,9 @@ htmlcov/
 *.sqlite3-journal
 
 # Sample / uploaded sensitive PDFs
-data/
+data/*
+!data/tax_rules/
+!data/tax_rules/*.json
 uploads/
 *.pdf
 

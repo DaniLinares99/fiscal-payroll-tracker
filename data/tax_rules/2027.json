@@ -1,0 +1,25 @@
+{
+  "year": 2027,
+  "last_verified": "2026-12-15",
+  "boe_ref": "Ley 35/2006 LIRPF · RDL 2/2023 MEI 2027 (0,17% trabajador / 0,83% empresa)",
+  "single_payer_filing_threshold": "22000.00",
+  "multi_payer_filing_threshold": "15876.00",
+  "second_payer_trigger_amount": "1500.00",
+  "general_work_expenses_deduction": "2000.00",
+  "mei_worker_rate_pct": "0.17",
+  "mei_employer_rate_pct": "0.83",
+  "ss_max_monthly_base": "5295.00",
+  "smi_annual_gross": "17000.00",
+  "beckham_threshold": "600000.00",
+  "beckham_lower_rate": "0.24",
+  "beckham_upper_rate": "0.47",
+  "pension_individual_cap": "1500.00",
+  "pension_employer_extra_cap": "8500.00",
+  "savings_brackets": [
+    ["6000.00", "0.19"],
+    ["50000.00", "0.21"],
+    ["200000.00", "0.23"],
+    ["300000.00", "0.27"],
+    [null, "0.30"]
+  ]
+}

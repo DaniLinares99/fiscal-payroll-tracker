@@ -44,6 +44,7 @@ const state = {
   pensions: [],
   oncallConfig: null,
   reviewingDraft: null,
+  aiExplanation: null,
   oncallShifts: [],
   oncallCallouts: [],
   oncallAudit: null,
@@ -805,7 +806,32 @@ function renderDashboardView(es) {
       <div class="kpi-card"><div class="kpi-label">${es ? "Desviación Retención" : "Withholding Gap"}</div><div class="kpi-val sensitive">${pct(s.effective_irpf_rate)}</div><div class="kpi-sub">${gapSign}${rateGap.toFixed(2).replace(".", ",")} pp vs ${pct(s.projected_effective_rate_needed)}</div></div>
     </div>
 
-    <div class="alert ${tlCls}">${tlIcon} <strong>${esc(s.retention_label)}:</strong> ${esc(s.retention_advice)}</div>
+    <div class="alert ${tlCls}" style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+      <span>${tlIcon} <strong>${esc(s.retention_label)}:</strong> ${esc(s.retention_advice)}</span>
+      <button id="dash-explain-ai" type="button" class="btn btn-primary btn-xs">✨ ${es ? "Explicar mi Renta con IA" : "Explain my Renta (AI)"}</button>
+    </div>
+    ${state.aiExplanation ? `
+      <div class="panel ai-explain-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.55rem;">
+          <strong style="font-size:0.96rem;">✨ ${esc(state.aiExplanation.headline)}</strong>
+          <div style="display:flex;gap:0.4rem;align-items:center;">
+            <span class="${state.aiExplanation.engine === "gemini_ai" ? "badge-ok" : "badge-info"}">${state.aiExplanation.engine === "gemini_ai" ? (state.aiExplanation.cached ? "🤖 Gemini Zero-PII (caché)" : "🤖 Gemini Zero-PII") : state.aiExplanation.engine === "demo_preset" ? "🧪 Demo" : "⚡ Diagnóstico local"}</span>
+            <button id="copy-ai-explain-btn" type="button" class="btn btn-secondary btn-xs">📋 ${es ? "Copiar" : "Copy"}</button>
+          </div>
+        </div>
+        <p style="font-size:0.88rem;color:#CBD5E1;margin-bottom:0.65rem;">${esc(state.aiExplanation.summary)}</p>
+        <div class="grid-2" style="margin-bottom:0;">
+          <div>
+            <div style="font-size:0.76rem;font-weight:700;color:var(--muted);margin-bottom:0.35rem;text-transform:uppercase;">${es ? "Factores clave" : "Key drivers"}</div>
+            <ul class="ai-list">${(state.aiExplanation.key_drivers || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+          </div>
+          <div>
+            <div style="font-size:0.76rem;font-weight:700;color:var(--emerald-bright);margin-bottom:0.35rem;text-transform:uppercase;">${es ? "Acciones recomendadas" : "Recommended actions"}</div>
+            <ul class="ai-list">${(state.aiExplanation.recommended_actions || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+          </div>
+        </div>
+      </div>
+    ` : ""}
     ${s.recommended_remaining_irpf_rate != null && s.months_covered > 0 ? `<div class="alert alert-ok">🎯 <strong>${es ? "Ajuste Modelo 145" : "Modelo 145 Adjustment"}:</strong> ${es ? `IRPF recomendado para los meses restantes: <strong>${pct(s.recommended_remaining_irpf_rate)}</strong> · ${s.renta_filing_required ? "Obligado a presentar Renta" : "Por debajo del umbral obligatorio"}.` : `Recommended remaining IRPF rate: <strong>${pct(s.recommended_remaining_irpf_rate)}</strong>.`}</div>` : ""}
     ${s.multi_payer_alert ? `<div class="alert alert-warn">⚠️ ${esc(s.multi_payer_alert)}</div>` : ""}
     ${q4Margin > 0 ? `<div class="alert alert-ok">🎯 <strong>${es ? "Margen Plan de Pensiones:" : "Pension Margin:"}</strong> ${es ? "Te quedan" : "Remaining"} <span class="sensitive">${eur(q4Margin)}</span> (${es ? "ahorro fiscal actual:" : "current tax savings:"} <span class="sensitive">${eur(pen.estimated_tax_savings_eur)}</span>).</div>` : ""}
@@ -1998,6 +2024,7 @@ function renderApp() {
 
   const onYearChange = async (val) => {
     state.year = Number(val);
+    state.aiExplanation = null;
     await loadWorkspace();
     render();
   };
@@ -2061,6 +2088,30 @@ function renderApp() {
   }
 
   // Empty state & Dashboard shortcut buttons
+  const dashExplainAi = document.getElementById("dash-explain-ai");
+  if (dashExplainAi) {
+    dashExplainAi.onclick = async () => {
+      const endpoint = state.isDemo ? "/api/v1/demo/explain" : "/api/v1/fiscal/explain";
+      await withBusy(dashExplainAi, es ? "Analizando…" : "Analyzing…", async () => {
+        try {
+          const res = await api(endpoint, {
+            method: "POST",
+            body: JSON.stringify({ year: state.year, lang: state.lang }),
+          });
+          state.aiExplanation = res.explanation || null;
+          render();
+        } catch (err) { toast(err.message, "err"); }
+      });
+    };
+  }
+  const copyAiBtn = document.getElementById("copy-ai-explain-btn");
+  if (copyAiBtn && state.aiExplanation) {
+    copyAiBtn.onclick = () => {
+      const ex = state.aiExplanation;
+      const txt = `${ex.headline}\n${ex.summary}\n• ${(ex.key_drivers || []).join("\n• ")}\nAcciones:\n- ${(ex.recommended_actions || []).join("\n- ")}`;
+      copyText(txt, es ? "Diagnóstico copiado al portapapeles." : "Diagnostic copied to clipboard.");
+    };
+  }
   const dashGoDed = document.getElementById("dash-go-deductions");
   if (dashGoDed) dashGoDed.onclick = () => { state.view = "deductions"; render(); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const goPay = document.getElementById("empty-go-pay");

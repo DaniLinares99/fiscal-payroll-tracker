@@ -45,6 +45,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --chown=appuser:appgroup src/ ./src/
+COPY --chown=appuser:appgroup data/tax_rules/ ./data/tax_rules/
 COPY --chown=appuser:appgroup pwa/ ./pwa/
 COPY --chown=appuser:appgroup migrations/ ./migrations/
 COPY --chown=appuser:appgroup pyproject.toml ./

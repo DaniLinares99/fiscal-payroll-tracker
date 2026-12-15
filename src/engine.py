@@ -8,6 +8,7 @@ from typing import Any
 
 from src.deductions import TaxDeductionsInput, calculate_irpf_with_deductions
 from src.models import FiscalSummary, PayrollRead, RetentionStatus, WhatIfSimulationResult
+from src.tax_rules import get_tax_rules_for_year
 
 _TWO_PLACES = Decimal("0.01")
 _HUNDRED = Decimal("100")
@@ -617,26 +618,33 @@ def compute_fiscal_summary(
     sorted_totals = sorted(gross_by_company.values(), reverse=True)
     secondary_payers_gross = _quantize(sum(sorted_totals[1:], Decimal("0.00")))
 
-    renta_filing_required = projected_annual_gross > SINGLE_PAYER_FILING_THRESHOLD or (
+    annual_rules = get_tax_rules_for_year(year)
+    renta_filing_required = projected_annual_gross > annual_rules.single_payer_filing_threshold or (
         distinct_payers >= 2
-        and secondary_payers_gross > SECOND_PAYER_TRIGGER_AMOUNT
-        and projected_annual_gross > MULTI_PAYER_FILING_THRESHOLD
+        and secondary_payers_gross > annual_rules.second_payer_trigger_amount
+        and projected_annual_gross > annual_rules.multi_payer_filing_threshold
     )
 
     multi_payer_alert: str | None = None
     if distinct_payers >= 2:
-        if secondary_payers_gross > SECOND_PAYER_TRIGGER_AMOUNT:
+        if secondary_payers_gross > annual_rules.second_payer_trigger_amount:
             multi_payer_alert = (
                 f"Detectados {distinct_payers} pagadores en {year} "
-                f"(2.º y siguientes: {secondary_payers_gross:,.2f} € > 1.500 €). "
+                f"(2.º y siguientes: {secondary_payers_gross:,.2f} € > "
+                f"{annual_rules.second_payer_trigger_amount:,.0f} €). "
                 "Según el Art. 96 LIRPF, el límite de obligación de declarar baja de "
-                "22.000 € a 15.876 € anuales y suele generar retención insuficiente."
+                f"{annual_rules.single_payer_filing_threshold:,.0f} € a "
+                f"{annual_rules.multi_payer_filing_threshold:,.0f} € anuales y suele generar "
+                "retención insuficiente."
             )
         else:
             multi_payer_alert = (
                 f"Detectados {distinct_payers} pagadores en {year} "
-                f"(2.º y siguientes: {secondary_payers_gross:,.2f} € ≤ 1.500 €). "
-                "Mientras no superes 1.500 € del 2.º pagador se mantiene el umbral de 22.000 €."
+                f"(2.º y siguientes: {secondary_payers_gross:,.2f} € ≤ "
+                f"{annual_rules.second_payer_trigger_amount:,.0f} €). "
+                f"Mientras no superes {annual_rules.second_payer_trigger_amount:,.0f} € del "
+                f"2.º pagador se mantiene el umbral de "
+                f"{annual_rules.single_payer_filing_threshold:,.0f} €."
             )
 
     # Exact IRPF % needed on remaining projected gross to land near 0 € in Renta

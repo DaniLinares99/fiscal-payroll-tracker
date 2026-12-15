@@ -34,6 +34,10 @@ from fastapi.staticfiles import StaticFiles
 from fpdf import FPDF
 from pydantic import BaseModel, EmailStr, Field
 
+from src.ai_advisor import (
+    build_deterministic_fiscal_explanation,
+    explain_fiscal_summary_with_ai,
+)
 from src.ai_parser import AIParseError, parse_payroll_with_gemini
 from src.api.deps import (
     SESSION_COOKIE_NAME,
@@ -146,6 +150,11 @@ class LocalHolidaysUpdateRequest(BaseModel):
 
 class EmailOnlyRequest(BaseModel):
     email: EmailStr
+
+
+class FiscalExplainRequest(BaseModel):
+    year: int = Field(default=2026, ge=2000, le=2100)
+    lang: Literal["es", "en"] = "es"
 
 
 class ResetPasswordRequest(BaseModel):
@@ -1060,6 +1069,77 @@ def create_app() -> FastAPI:
                 "daily_breakdown": oncall_audit.daily_breakdown,
             },
         }
+
+    @app.post("/api/v1/demo/explain")
+    def demo_explain_renta(payload: FiscalExplainRequest) -> dict[str, Any]:
+        demo = demo_sandbox(year=payload.year)
+        summary = FiscalSummary.model_validate(demo["summary"])
+        region = str(demo["user"]["autonomous_region"])
+        is_beckham = bool(demo["user"]["is_beckham_regime"])
+        rem_margin = Decimal(str(demo["pension_summary"]["remaining_individual_margin"]))
+        explanation = build_deterministic_fiscal_explanation(
+            summary=summary,
+            autonomous_region=region,
+            is_beckham_regime=is_beckham,
+            remaining_pension_margin=rem_margin,
+            lang=payload.lang,
+            engine="demo_preset",
+        )
+        return {"explanation": explanation.model_dump(mode="json")}
+
+    @app.post("/api/v1/fiscal/explain")
+    async def explain_user_renta(
+        payload: FiscalExplainRequest,
+        ctx: AuthContext = Depends(get_auth_context),
+        payroll_repo: PayrollRepository = Depends(get_payroll_repo),
+        pension_repo: PensionRepository = Depends(get_pension_repo),
+        deductions_repo: TaxDeductionsRepository = Depends(get_deductions_repo),
+        user_repo: UserRepository = Depends(get_user_repo),
+    ) -> dict[str, Any]:
+        summary, _, _, pen_summary, _ = _build_year_summary(
+            ctx, payload.year, payroll_repo, pension_repo, deductions_repo
+        )
+        if summary.payrolls_count == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Registra al menos una nómina en este ejercicio para explicar tu Renta.",
+            )
+
+        adv_scope = f"ai_explain:{ctx.user.user_id}"
+        adv_limit = max(1, ctx.settings.ai_advisor_daily_limit)
+        quota_available = True
+        try:
+            user_repo.check_custom_rate_limit(
+                adv_scope, max_attempts=adv_limit, window_seconds=86400
+            )
+        except RateLimitError:
+            quota_available = False
+
+        if not quota_available:
+            explanation = build_deterministic_fiscal_explanation(
+                summary=summary,
+                autonomous_region=ctx.user.autonomous_region,
+                is_beckham_regime=ctx.user.is_beckham_regime,
+                remaining_pension_margin=pen_summary.remaining_individual_margin,
+                lang=payload.lang,
+                engine="local_deterministic",
+            )
+            return {"explanation": explanation.model_dump(mode="json")}
+
+        explanation = await explain_fiscal_summary_with_ai(
+            summary=summary,
+            autonomous_region=ctx.user.autonomous_region,
+            is_beckham_regime=ctx.user.is_beckham_regime,
+            remaining_pension_margin=pen_summary.remaining_individual_margin,
+            lang=payload.lang,
+            api_key=ctx.settings.resolved_gemini_api_key,
+            model=ctx.settings.gemini_model,
+        )
+        if explanation.engine == "gemini_ai" and not explanation.cached:
+            user_repo.record_custom_rate_limit(
+                adv_scope, max_attempts=adv_limit, window_seconds=86400
+            )
+        return {"explanation": explanation.model_dump(mode="json")}
 
     @app.post("/api/v1/demo/compare-offer")
     def demo_compare_offer(payload: OfferCompareRequest) -> dict[str, Any]:
