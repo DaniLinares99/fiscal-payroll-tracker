@@ -629,6 +629,7 @@ class FiscalSummary(BaseModel):
     recommended_remaining_irpf_rate: Decimal | None = None
     deductions_savings_eur: Decimal = Decimal("0.00")
     deductions_breakdown: dict[str, Any] | None = None
+    payroll_audit_alerts: list[str] = Field(default_factory=list)
 
 
 class WhatIfSimulationResult(BaseModel):

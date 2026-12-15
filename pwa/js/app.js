@@ -834,6 +834,7 @@ function renderDashboardView(es) {
     ` : ""}
     ${s.recommended_remaining_irpf_rate != null && s.months_covered > 0 ? `<div class="alert alert-ok">🎯 <strong>${es ? "Ajuste Modelo 145" : "Modelo 145 Adjustment"}:</strong> ${es ? `IRPF recomendado para los meses restantes: <strong>${pct(s.recommended_remaining_irpf_rate)}</strong> · ${s.renta_filing_required ? "Obligado a presentar Renta" : "Por debajo del umbral obligatorio"}.` : `Recommended remaining IRPF rate: <strong>${pct(s.recommended_remaining_irpf_rate)}</strong>.`}</div>` : ""}
     ${s.multi_payer_alert ? `<div class="alert alert-warn">⚠️ ${esc(s.multi_payer_alert)}</div>` : ""}
+    ${(s.payroll_audit_alerts || []).length ? `<div class="alert alert-warn"><strong>🔎 ${es ? "Auditor Automático de Nóminas:" : "Automated Payslip Auditor:"}</strong><ul class="ai-list" style="margin-top:0.35rem;">${s.payroll_audit_alerts.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></div>` : ""}
     ${q4Margin > 0 ? `<div class="alert alert-ok">🎯 <strong>${es ? "Margen Plan de Pensiones:" : "Pension Margin:"}</strong> ${es ? "Te quedan" : "Remaining"} <span class="sensitive">${eur(q4Margin)}</span> (${es ? "ahorro fiscal actual:" : "current tax savings:"} <span class="sensitive">${eur(pen.estimated_tax_savings_eur)}</span>).</div>` : ""}
     <div class="alert ${num(s.deductions_savings_eur) > 0 ? "alert-ok" : "alert-warn"}" style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">
       <span>${num(s.deductions_savings_eur) > 0
@@ -884,13 +885,21 @@ function renderDashboardView(es) {
       </div>
     </div>
 
-    <div class="panel">
-      <h3>📑 ${es ? "Exportación Listo para la Renta (Casillas AEAT)" : "Tax-Ready Exports (AEAT Modelo 100)"}</h3>
-      <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
-        ${!state.isDemo ? `
-          <a class="btn btn-primary btn-sm" href="/api/v1/fiscal/report.pdf?year=${state.year}">⬇️ PDF Modelo 100</a>
-          <a class="btn btn-secondary btn-sm" href="/api/v1/fiscal/report.xlsx?year=${state.year}">⬇️ Excel (.xlsx)</a>
-        ` : `<span style="color:var(--muted);font-size:0.86rem;">${es ? "Crea una cuenta para descargar PDF y Excel de tus datos reales." : "Sign up to download PDF and Excel for your real payslips."}</span>`}
+    <div class="grid-2">
+      <div class="panel" style="margin-bottom:0;">
+        <h3>📑 ${es ? "Exportación Listo para la Renta (Casillas AEAT)" : "Tax-Ready Exports (AEAT Modelo 100)"}</h3>
+        <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
+          ${!state.isDemo ? `
+            <a class="btn btn-primary btn-sm" href="/api/v1/fiscal/report.pdf?year=${state.year}">⬇️ PDF Modelo 100</a>
+            <a class="btn btn-secondary btn-sm" href="/api/v1/fiscal/report.xlsx?year=${state.year}">⬇️ Excel (.xlsx)</a>
+          ` : `<span style="color:var(--muted);font-size:0.86rem;">${es ? "Crea una cuenta para descargar PDF y Excel de tus datos reales." : "Sign up to download PDF and Excel for your real payslips."}</span>`}
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:0;">
+        <h3>🏠 ${es ? "Capacidad Hipotecaria (Tracker Suite)" : "Mortgage Affordability (Tracker Suite)"}</h3>
+        <p style="font-size:0.83rem;color:var(--muted);margin-bottom:0.75rem;">${es ? `Con tu neto mensual medio (<strong class="sensitive" style="color:var(--text);">${eur(avgNet)}</strong>), el Banco de España recomienda una cuota máxima entre <strong class="sensitive" style="color:var(--emerald-bright);">${eur(avgNet * 0.30)}</strong> (30 %) y <strong class="sensitive" style="color:var(--text);">${eur(avgNet * 0.35)}</strong> (35 %).` : `With your average monthly net (<strong class="sensitive" style="color:var(--text);">${eur(avgNet)}</strong>), the recommended 30%–35% mortgage ceiling is <strong class="sensitive" style="color:var(--emerald-bright);">${eur(avgNet * 0.30)}</strong> – <strong class="sensitive" style="color:var(--text);">${eur(avgNet * 0.35)}</strong>.`}</p>
+        <a class="btn btn-sm" href="${es ? "https://app.hometracker.es" : "https://hometracker.es/en/"}" target="_blank" rel="noopener noreferrer">🏠 ${es ? "Simular hipoteca en HomeTracker ↗" : "Simulate mortgage in HomeTracker ↗"}</a>
       </div>
     </div>`;
 }
@@ -1931,6 +1940,35 @@ function renderModals(es) {
   return html;
 }
 
+function renderGuideView(es) {
+  const items = es ? [
+    ["¿Qué diferencia hay entre Tipo Efectivo y Tipo Marginal de IRPF?", "El IRPF en España es progresivo por tramos: el tipo marginal solo se aplica a los últimos euros que ganas, mientras que el tipo efectivo es el porcentaje medio real sobre todo tu salario bruto anual. Una subida de sueldo nunca hace que ganes menos neto."],
+    ["¿Cómo funciona la regla de los 2 pagadores (Art. 96 LIRPF)?", "Con un solo pagador no estás obligado a presentar la Renta por debajo de 22.000 €/año. Si tienes 2 o más pagadores y del segundo (y siguientes) cobras más de 1.500 €, el límite baja a 15.876 €. Además, cada empresa retiene como si fuera tu único sueldo, lo que suele generar saldo a pagar si no ajustas el Modelo 145."],
+    ["¿Qué es el MEI y la base máxima de Seguridad Social?", "El Mecanismo de Equidad Intergeneracional (MEI) es una cotización adicional en nómina (0,13 % trabajador en 2025, 0,15 % en 2026 y 0,17 % en 2027). Además, si tu bruto mensual supera la base máxima legal (5.101,20 €/mes en 2026), tu cotización obrera queda topada."],
+    ["¿Cómo funciona el Modo Privacidad Zero-PII y la lectura con IA?", "Tus PDFs de nómina se procesan 100 % en memoria RAM y se descartan al instante (nunca se guardan en disco). Si una nómina usa un formato desconocido o pulsas «Explicar mi Renta con IA», FiscalTracker elimina antes tu nombre, NIF, IBAN, empresa y dirección y solo envía cifras anonimizadas."],
+    ["¿Cómo conecto mis datos con HomeTracker?", "FiscalTracker y HomeTracker forman parte de la Tracker FinTech Suite. En tu Centro de Control verás automáticamente tu cuota hipotecaria máxima recomendada (regla del 30 %–35 % del Banco de España) sobre tu neto real para simular compra, ITP/AJD y amortización en HomeTracker."],
+  ] : [
+    ["Effective vs. Marginal IRPF Rate", "Spanish IRPF is progressive by brackets: your marginal rate only applies to the top slice of income, while your effective rate is the average tax paid across your entire annual gross salary."],
+    ["Two-Payer Rule (Art. 96 LIRPF)", "With a single employer, the filing threshold is €22,000/year. With 2+ employers where secondary employers pay > €1,500, the threshold drops to €15,876 and each employer withholds independently."],
+    ["Social Security Ceiling & MEI", "The Intergenerational Equity Mechanism (MEI) adds 0.15% worker contribution in 2026 (0.17% in 2027). Monthly contributions are capped at the statutory ceiling (€5,101.20/month in 2026)."],
+    ["Zero-PII Privacy & AI Parsing", "Payroll PDFs are parsed strictly in RAM and immediately discarded. Before any AI fallback or Renta explanation, names, NIFs, IBANs and company identifiers are stripped locally."],
+    ["Tracker FinTech Suite (HomeTracker)", "Your Dashboard computes your real 30%–35% mortgage affordability ceiling directly from your verified net salary so you can simulate mortgages and regional buying taxes in HomeTracker."],
+  ];
+  return `
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h3 class="panel-title">📚 ${es ? "Guía Fiscal y Ayuda Rápida" : "Tax Guide & Quick Help"}</h3>
+          <p class="panel-sub">${es ? "Conceptos clave de nóminas, IRPF, Seguridad Social y privacidad Zero-PII en España." : "Key concepts for Spanish payslips, IRPF, Social Security and Zero-PII privacy."}</p>
+        </div>
+        <button id="guide-tour-btn" type="button" class="btn btn-primary btn-sm">🧭 ${es ? "Iniciar visita guiada (5 pasos)" : "Start 5-step guided tour"}</button>
+      </div>
+      <div class="guide-list">
+        ${items.map(([q, a], idx) => `<details class="guide-item" ${idx === 0 ? "open" : ""}><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join("")}
+      </div>
+    </div>`;
+}
+
 function renderApp() {
   const es = state.lang === "es";
   const isAdmin = !state.isDemo && state.user.role === "admin";
@@ -1941,6 +1979,7 @@ function renderApp() {
     ["oncall", "⏱️", es ? "Guardias y Horas Extra" : "On-Call & Overtime", es ? "Guardias" : "On-Call"],
     ["pensions", "🏦", es ? "Plan de Pensiones" : "Pension Plan", es ? "Pensiones" : "Pensions"],
     ["calendar", "📅", es ? "Calendario Laboral" : "Labor Calendar", es ? "Calendario" : "Calendar"],
+    ["guide", "📚", es ? "Guía y Ayuda" : "Guide & Help", es ? "Guía" : "Guide"],
     ["profile", "🛡️", es ? "Seguridad" : "Security", es ? "Seguridad" : "Security"],
   ];
   if (isAdmin) navs.push(["admin", "⚙️", es ? "Panel Admin" : "Admin Panel", "Admin"]);
@@ -1956,6 +1995,7 @@ function renderApp() {
   else if (state.view === "calendar") bodyHtml = renderCalendarView(es);
   else if (state.view === "pensions") bodyHtml = renderPensionsView(es);
   else if (state.view === "payrolls") bodyHtml = renderPayrollsView(es);
+  else if (state.view === "guide") bodyHtml = renderGuideView(es);
   else if (state.view === "admin" && isAdmin) bodyHtml = renderAdminView(es);
   else bodyHtml = renderProfileView(es);
 
@@ -1996,7 +2036,7 @@ function renderApp() {
       <div class="nav-separator" role="separator"></div>
 
       <div class="nav-group-label">${es ? "Cuenta y Ayuda" : "Account & Help"}</div>
-      <button type="button" id="sidebar-tour-btn" class="nav-btn"><span>📚</span><span>${es ? "Guía y Ayuda" : "Guide & Help"}</span></button>
+      ${navBtn("guide", "📚", es ? "Guía y Ayuda" : "Guide & Help")}
       ${navBtn("profile", "🛡️", es ? "Seguridad" : "Security")}
       ${isAdmin ? `<div class="nav-separator" role="separator"></div>${navBtn("admin", "👑", es ? "Panel Admin" : "Admin Panel", "nav-admin")}` : ""}
 
@@ -2074,8 +2114,8 @@ function renderApp() {
   if (topbarDemoExit) topbarDemoExit.onclick = doExit;
   const mExit = document.getElementById("m-exit-btn");
   if (mExit) mExit.onclick = doExit;
-  const sidebarTourBtn = document.getElementById("sidebar-tour-btn");
-  if (sidebarTourBtn) sidebarTourBtn.onclick = () => { state.tourStep = 0; render(); };
+  const guideTourBtn = document.getElementById("guide-tour-btn");
+  if (guideTourBtn) guideTourBtn.onclick = () => { state.tourStep = 0; render(); };
 
   const installBtn = document.getElementById("install-pwa-btn");
   if (installBtn && state.installPrompt) {

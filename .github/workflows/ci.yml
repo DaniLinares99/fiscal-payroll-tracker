@@ -61,7 +61,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Lint with Ruff
-        run: ruff check src tests
+        run: ruff check src tests scripts/boe_radar.py
 
       - name: Strict static type checking with Mypy
         run: mypy src tests

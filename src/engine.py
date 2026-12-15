@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Decimal
+from itertools import pairwise
 from typing import Any
 
 from src.deductions import TaxDeductionsInput, calculate_irpf_with_deductions
@@ -657,6 +658,46 @@ def compute_fiscal_summary(
             min(Decimal("47.00"), max(Decimal("0.00"), raw_rate))
         )
 
+    # Deterministic Spanish Payroll Auditor (SS ceiling, SS rate anomaly, IRPF jump)
+    payroll_audit_alerts: list[str] = []
+    regular_sorted = sorted(
+        [p for p in year_payrolls if not p.is_extra_pay and p.gross_salary > Decimal("0.00")],
+        key=lambda p: (p.month, p.company_name),
+    )
+    ss_ceiling_hits = [
+        p for p in regular_sorted if p.gross_salary > annual_rules.ss_max_monthly_base
+    ]
+    if ss_ceiling_hits:
+        payroll_audit_alerts.append(
+            f"Base máxima SS ({annual_rules.ss_max_monthly_base:,.2f} €/mes en {year}) "
+            f"alcanzada en {len(ss_ceiling_hits)} nómina(s): tu cotización obrera está topada."
+        )
+    expected_ss_pct = Decimal("6.35") + annual_rules.mei_worker_rate_pct
+    for p in regular_sorted:
+        if (
+            Decimal("500.00") < p.gross_salary <= annual_rules.ss_max_monthly_base
+            and p.ss_contribution > Decimal("0.00")
+        ):
+            ss_pct = _quantize((p.ss_contribution / p.gross_salary) * _HUNDRED)
+            if ss_pct < Decimal("4.50") or ss_pct > Decimal("8.50"):
+                payroll_audit_alerts.append(
+                    f"Nómina {year}-{p.month:02d}: Seguridad Social atípica "
+                    f"({ss_pct:.2f}% frente al ~{expected_ss_pct:.2f}% habitual con MEI "
+                    f"{annual_rules.mei_worker_rate_pct:.2f}%)."
+                )
+                break
+    for prev, curr in pairwise(regular_sorted):
+        if prev.company_name.strip().upper() == curr.company_name.strip().upper():
+            irpf_diff = curr.irpf_rate - prev.irpf_rate
+            if abs(irpf_diff) >= Decimal("5.00"):
+                direction = "subió" if irpf_diff > 0 else "bajó"
+                payroll_audit_alerts.append(
+                    f"Salto de IRPF en {year}-{curr.month:02d}: tu retención {direction} "
+                    f"{abs(irpf_diff):.2f} pp ({prev.irpf_rate:.2f}% → {curr.irpf_rate:.2f}%). "
+                    "Verifica si corresponde a una regularización de RRHH."
+                )
+                break
+
     return FiscalSummary(
         year=year,
         autonomous_region=autonomous_region,
@@ -686,6 +727,7 @@ def compute_fiscal_summary(
         recommended_remaining_irpf_rate=recommended_remaining_rate,
         deductions_savings_eur=deductions_savings_eur,
         deductions_breakdown=deductions_breakdown_dict,
+        payroll_audit_alerts=payroll_audit_alerts,
     )
 
 

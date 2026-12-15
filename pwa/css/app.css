@@ -835,6 +835,25 @@ tr.clickable-row:hover { background: rgba(16, 185, 129, 0.07); }
   border: 1px solid var(--border-accent); border-radius: 12px; padding: 0.95rem 1.05rem;
 }
 
+/* Guide & Help Accordions (Exact HomeTracker Standard) */
+.guide-list { display: grid; gap: 0.75rem; }
+.guide-item {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0.95rem 1.1rem;
+  transition: border-color 0.15s ease;
+}
+.guide-item[open] { border-color: var(--border-accent); }
+.guide-item summary {
+  font-weight: 700; font-size: 0.94rem; cursor: pointer; list-style: none;
+  display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;
+}
+.guide-item summary::-webkit-details-marker { display: none; }
+.guide-item summary::after { content: "+"; color: var(--emerald-bright); font-weight: 800; font-size: 1.1rem; }
+.guide-item[open] summary::after { content: "−"; }
+.guide-item p { margin: 0.65rem 0 0; color: var(--muted); font-size: 0.86rem; line-height: 1.55; }
+
 .bottom-nav { display: none; }
 
 /* =========================================================================

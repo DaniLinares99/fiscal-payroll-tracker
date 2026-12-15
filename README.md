@@ -33,15 +33,15 @@ Plataforma **SaaS multi-tenant** para el análisis seguro de **nóminas español
 
 | Módulo | Funcionalidad |
 | :--- | :--- |
-| **📊 Dashboard** | KPIs YTD y medias mensuales, desglose mensual, donut YTD, comparativa interanual, Semáforo IRPF, Ajuste Modelo 145, simulador «Qué pasa si…» (con copia de resumen), visita guiada interactiva de 5 pasos y tabla mes a mes. |
-| **📄 Nóminas** | Subida masiva drag & drop con `pdfplumber` (Sage, A3Nom, Meta4, Workday…), importación opcional desde Google Drive (`drive.file`), visor rápido modal, edición, borrado, alta manual con cálculo automático, muestra 1-clic e interruptor de Paga Extra. |
-| **🧮 Motor fiscal** | Escala estatal + las 19 autonomías/ciudades autónomas, Ley Beckham, mínimos familiares, retribución flexible (Art. 42), alerta de segundo pagador por CIF y comparador de ofertas con copia de resumen. |
-| **⏱️ Guardias y horas extra** | Tarifa horaria y diaria por día y **festivo autonómico BOE / local**, desglose día a día, botón rápido de semana completa (7 días), importación `.ics` con validación, horas extra/intervenciones, conciliación frente a nómina y copia 1-clic de reclamación RRHH. |
+| **📊 Centro de Control + IA** | KPIs YTD y medias mensuales, desglose mensual, donut YTD, comparativa interanual, Semáforo IRPF, **Explicación de Renta con IA Zero-PII**, **Auditor Automático de Nóminas** (base máxima SS, anomalías MEI, saltos de IRPF), Ajuste Modelo 145, simulador «Qué pasa si…», puente hipotecario hacia **HomeTracker** y visita guiada de 5 pasos. |
+| **📄 Nóminas PDF** | Subida masiva drag & drop con `pdfplumber` (Sage, A3Nom, Meta4, SAP/Sorigué, Workday…) + **fallback híbrido Gemini Zero-PII** para formatos desconocidos (100 % en RAM, aviso automático para PDFs con contraseña), importación opcional desde Google Drive (`drive.file`), visor modal, edición y Paga Extra. |
+| **🧮 Motor fiscal & Renta** | Reglas fiscales anuales versionadas (`data/tax_rules/2025–2027.json`), **Radar semanal automático del BOE** (GitHub Actions), escala estatal + 19 CCAA, Base del Ahorro (19 %–30 % + Art. 49), deducciones estatales/autonómicas, Ley Beckham, mínimos familiares, Art. 96 (2 pagadores) y comparador de ofertas. |
+| **⏱️ Guardias y horas extra** | Tarifa horaria y diaria por día y **festivo autonómico BOE / local**, desglose día a día, semana completa con selector de hora de inicio, importación `.ics`, horas extra/intervenciones, conciliación frente a nómina y copia 1-clic de reclamación RRHH. |
 | **📅 Calendario Laboral** | Festivos oficiales BOE (**2026–2027**) para las 19 CCAA, días laborables del mes/año, puentes detectados, **2 festivos locales opcionales** sincronizados con Guardias y exportación `.ics`. |
 | **🏦 Plan de pensiones** | Aportaciones por ejercicio (alta, edición, borrado e importación masiva CSV bancaria drag & drop), límites legales y ahorro fiscal estimado. |
-| **📑 Informes** | PDF con casillas del Modelo 100 y Excel `.xlsx` multi-hoja «listo para la Renta». |
-| **🔐 Seguridad y Acceso** | Acceso con Google OAuth 2.0, Magic Link sin contraseña, Passkeys (WebAuthn) o email/contraseña; cifrado MultiFernet en reposo, índice ciego HMAC para el NIF, sesiones revocables, cookies `HttpOnly`, 2FA TOTP, rate limiting persistente, magic-bytes PDF/`.ics` y RLS forzado. |
-| **🛡️ RGPD y Soporte** | Exportación portable JSON (Art. 20), derecho al olvido (Art. 17), panel admin sin PII, modo privacidad persistente (`P`) y canal oficial `soporte@fiscaltracker.es`. |
+| **📑 Informes & Guía** | PDF con casillas del Modelo 100 (incl. Base del Ahorro), Excel `.xlsx` multi-hoja y vista integrada **📚 Guía y Ayuda** con acordeones fiscales. |
+| **🔐 Seguridad A+ y Acceso** | Google OAuth 2.0, Magic Link, email/contraseña; cifrado MultiFernet en reposo, índice ciego HMAC para NIF, sesiones revocables, cookies `HttpOnly`, 2FA TOTP, **alertas de seguridad por email**, rate limiting persistente, magic-bytes PDF/`.ics`, RLS forzado (`0` warnings en Supabase), cabeceras **A+** (`landing/_headers`) y `pip-audit` + Dependabot. |
+| **🛡️ RGPD y Tracker Suite** | Exportación portable JSON (Art. 20), derecho al olvido (Art. 17), panel admin sin PII, modo privacidad persistente (`P`), enlace cruzado **FiscalTracker ↔ HomeTracker** y soporte en `soporte@fiscaltracker.es`. |
 | **💳 Monetización** | Webhook de LemonSqueezy y `FeatureGate` preparados; desactivados con `BILLING_ENABLED=false`. |
 
 ---
@@ -84,9 +84,9 @@ flowchart TB
     DB --> SQLite
 ```
 
-- **Frontend:** `pwa/` se sirve como archivos estáticos desde FastAPI; no requiere Node ni compilación.
-- **Hosting:** landing estática (`landing/`) en `fiscaltracker.es` y API + PWA en `app.fiscaltracker.es` (Render, contenedor Docker). Base de datos en Supabase (UE).
-- **Keep-alive:** `.github/workflows/keepalive.yml` evita el arranque en frío del plan gratuito.
+- **Frontend:** `pwa/` se sirve como archivos estáticos desde FastAPI siguiendo el Design System oficial de la **Tracker FinTech Suite** (100 % alineado con [HomeTracker](https://hometracker.es)); no requiere Node ni compilación.
+- **Hosting (0 €/mes):** landing SEO estática (`landing/` + `wrangler.jsonc` + `landing/_headers`) en **Cloudflare Workers Static Assets** (`fiscaltracker.es`), API + PWA en **Render** (`app.fiscaltracker.es`, Docker no-root) y PostgreSQL + RLS en **Supabase EU**.
+- **Automatizaciones:** `.github/workflows/ci.yml` (`pip-audit`, Ruff, Mypy strict, Pytest), `boe-radar.yml` (radar semanal BOE), `keepalive.yml` y `dependabot.yml`.
 
 ---
 
@@ -94,27 +94,34 @@ flowchart TB
 
 ```text
 .
-├── .github/workflows/   # ci.yml (Ruff + Mypy strict + Pytest) · keepalive.yml
+├── .github/             # ci.yml (pip-audit + Ruff + Mypy + Pytest), boe-radar.yml, keepalive.yml, dependabot.yml
+├── data/tax_rules/      # Parámetros fiscales anuales versionados (2025.json, 2026.json, 2027.json)
 ├── docker/              # Dockerfile (multi-stage, no-root) y docker-compose.yml
-├── landing/             # Landing SEO estática bilingüe + páginas de privacidad
-├── migrations/          # 001–009: esquema, RGPD, RLS, Beckham, comercial, OAuth, festivos locales
+├── landing/             # Landing SEO estática bilingüe (Cloudflare Workers) + _headers A+
+├── migrations/          # 001–011: esquema, RGPD, RLS completo, Beckham, comercial, OAuth, festivos, deducciones
 ├── pwa/                 # Frontend PWA (index.html, css/, js/, sw.js, manifest, iconos SVG/PNG)
+├── scripts/             # generate_seo_pages.py y boe_radar.py (API Datos Abiertos BOE)
 ├── src/
 │   ├── api/             # FastAPI: main.py (rutas) y deps.py (auth/repos)
+│   ├── ai_advisor.py    # Explicador de Renta IA Zero-PII (caché SHA-256 + fallback local)
+│   ├── ai_parser.py     # Fallback híbrido Gemini Zero-PII para nóminas PDF desconocidas
+│   ├── tax_rules.py     # Cargador tipado de reglas fiscales anuales (data/tax_rules/)
+│   ├── deductions.py    # Deducciones estatales/autonómicas + Base del Ahorro + tramos IRPF
 │   ├── config.py        # Ajustes (.env)
 │   ├── security.py      # NIF/NIE, scrypt, JWT, validación de PDF
 │   ├── crypto.py        # Cifrado de campos, índice ciego, TOTP
 │   ├── models.py        # SQLAlchemy 2.0 + Pydantic v2
 │   ├── database.py      # Repositorios multi-tenant
-│   ├── parser.py        # Extractor de nóminas
-│   ├── engine.py        # Motor fiscal
+│   ├── parser.py        # Extractor local de nóminas PDF
+│   ├── engine.py        # Motor fiscal + Auditor Automático de Nóminas
 │   ├── holidays.py      # Calendario laboral BOE (2026-2027) y festivos locales
 │   ├── oncall.py        # Guardias y horas extra
 │   ├── pensions.py      # Plan de pensiones
-│   ├── report.py        # PDF y Excel
+│   ├── report.py        # PDF Modelo 100 y Excel (.xlsx)
 │   ├── billing.py       # LemonSqueezy + feature flags
-│   └── mailer.py        # Email (Resend / SMTP)
+│   └── mailer.py        # Email transaccional y alertas de seguridad (Resend / SMTP)
 ├── tests/
+├── wrangler.jsonc       # Despliegue Cloudflare Workers Static Assets (fiscaltracker.es)
 ├── .env.example
 ├── pyproject.toml
 └── requirements.txt

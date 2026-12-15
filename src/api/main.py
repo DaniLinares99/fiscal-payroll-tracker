@@ -708,6 +708,12 @@ def create_app() -> FastAPI:
             user_repo.check_rate_limit(scope)
             codes = user_repo.confirm_totp_setup(ctx.user.user_id, payload.code)
             user_repo.reset_rate_limit(scope)
+            EmailService().send_security_alert_email(
+                recipient_email=ctx.user.email,
+                recipient_name=ctx.user.full_name,
+                event_title="2FA (TOTP) activado",
+                event_detail="Se ha activado la autenticación en 2 pasos (TOTP) en tu cuenta.",
+            )
             return {"enabled": True, "recovery_codes": codes}
         except RateLimitError as exc:
             raise HTTPException(
@@ -728,6 +734,12 @@ def create_app() -> FastAPI:
             user_repo.check_rate_limit(scope)
             user_repo.disable_totp(ctx.user.user_id, payload.code)
             user_repo.reset_rate_limit(scope)
+            EmailService().send_security_alert_email(
+                recipient_email=ctx.user.email,
+                recipient_name=ctx.user.full_name,
+                event_title="2FA (TOTP) desactivado",
+                event_detail="Se ha desactivado la autenticación en 2 pasos (TOTP) en tu cuenta.",
+            )
             return {"enabled": False}
         except RateLimitError as exc:
             raise HTTPException(
@@ -798,6 +810,12 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         token, _ = user_repo.issue_session(ctx.user, user_agent_hash=_user_agent_hash(request))
         _set_session_cookie(response, token)
+        EmailService().send_security_alert_email(
+            recipient_email=ctx.user.email,
+            recipient_name=ctx.user.full_name,
+            event_title="Contraseña actualizada",
+            event_detail="Tu contraseña ha sido cambiada y tus sesiones anteriores rotadas.",
+        )
         return {"changed": True}
 
     @app.delete("/api/v1/auth/me")

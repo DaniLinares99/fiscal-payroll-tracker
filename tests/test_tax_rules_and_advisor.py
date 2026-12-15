@@ -239,3 +239,73 @@ def test_fiscal_explain_zero_pii_cache_and_graceful_fallback(
         assert r3.json()["explanation"]["engine"] == "local_deterministic"
     finally:
         _cleanup_client()
+
+
+def test_payroll_auditor_security_email_and_landing_headers() -> None:
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from src.engine import compute_fiscal_summary
+    from src.mailer import EmailService
+    from src.models import PayrollRead
+
+    uid = uuid4()
+    now = datetime.now(UTC)
+    payrolls = [
+        PayrollRead(
+            id=uuid4(),
+            user_id=uid,
+            company_name="Acme Spain S.L.",
+            company_cif="B12345678",
+            employee_nif="12345678Z",
+            year=2026,
+            month=1,
+            is_extra_pay=False,
+            gross_salary=Decimal("3000.00"),
+            ss_contribution=Decimal("90.00"),  # 3.00% anomalous SS (< 4.50%)
+            irpf_rate=Decimal("15.00"),
+            irpf_amount=Decimal("450.00"),
+            net_salary=Decimal("2460.00"),
+            source_filename="jan.pdf",
+            document_sha256="a" * 64,
+            created_at=now,
+        ),
+        PayrollRead(
+            id=uuid4(),
+            user_id=uid,
+            company_name="Acme Spain S.L.",
+            company_cif="B12345678",
+            employee_nif="12345678Z",
+            year=2026,
+            month=2,
+            is_extra_pay=False,
+            gross_salary=Decimal("5500.00"),  # Exceeds 2026 SS max base (5101.20)
+            ss_contribution=Decimal("331.58"),
+            irpf_rate=Decimal("22.00"),  # +7.00 pp jump (>= 5.00 pp)
+            irpf_amount=Decimal("1210.00"),
+            net_salary=Decimal("3958.42"),
+            source_filename="feb.pdf",
+            document_sha256="b" * 64,
+            created_at=now,
+        ),
+    ]
+    summary = compute_fiscal_summary(payrolls, year=2026, autonomous_region="Madrid")
+    alerts_joined = " | ".join(summary.payroll_audit_alerts)
+    assert "Base máxima SS" in alerts_joined
+    assert "Seguridad Social atípica" in alerts_joined
+    assert "Salto de IRPF" in alerts_joined
+
+    res = EmailService().send_security_alert_email(
+        recipient_email="user@example.com",
+        recipient_name="Test User",
+        event_title="2FA activado",
+        event_detail="Detalle de prueba",
+    )
+    assert res.provider in {"dev-preview", "resend", "smtp"}
+
+    headers_path = Path(__file__).resolve().parent.parent / "landing" / "_headers"
+    headers_text = headers_path.read_text(encoding="utf-8")
+    assert "Strict-Transport-Security" in headers_text
+    assert "X-Frame-Options: DENY" in headers_text
+    assert "Content-Security-Policy" in headers_text
+

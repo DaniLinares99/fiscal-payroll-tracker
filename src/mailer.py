@@ -263,6 +263,70 @@ class EmailService:
             "Configura RESEND_API_KEY o SMTP_HOST/SMTP_USER/SMTP_PASSWORD en Render."
         )
 
+    def send_security_alert_email(
+        self,
+        *,
+        recipient_email: str,
+        recipient_name: str,
+        event_title: str,
+        event_detail: str,
+    ) -> EmailDispatchResult:
+        """Best-effort security alert email (password change, 2FA toggle). Never raises."""
+        subject = f"Aviso de seguridad: {event_title} — {self._settings.app_name}"
+        safe_name = html.escape(recipient_name)
+        safe_title = html.escape(event_title)
+        safe_detail = html.escape(event_detail)
+        app_url = html.escape(self._settings.app_base_url.rstrip("/"), quote=True)
+        plain_body = (
+            f"Hola {recipient_name},\n\n"
+            f"Te confirmamos una acción de seguridad en tu cuenta de {self._settings.app_name}:\n"
+            f"- Evento: {event_title}\n"
+            f"- Detalle: {event_detail}\n\n"
+            "Si no reconoces esta acción, entra inmediatamente en Seguridad y pulsa "
+            f"«Cerrar todas las sesiones activas»:\n{self._settings.app_base_url.rstrip('/')}\n"
+        )
+        html_body = (
+            f'<div style="font-family:Inter,Arial,sans-serif;max-width:540px;'
+            f'margin:0 auto;color:#111827;">'
+            f'<h2 style="color:#059669;">🛡️ {safe_title}</h2>'
+            f"<p>Hola <strong>{safe_name}</strong>,</p>"
+            f"<p>{safe_detail}</p>"
+            f'<p style="font-size:0.86rem;color:#4b5563;">Si no reconoces esta acción, '
+            f'entra en <a href="{app_url}" style="color:#059669;font-weight:700;">'
+            f"Seguridad</a> y revoca todas las sesiones activas.</p>"
+            f"</div>"
+        )
+        try:
+            if self._settings.resend_api_key.strip():
+                self._send_via_resend(recipient_email, subject, plain_body, html_body)
+                return EmailDispatchResult(
+                    sent=True,
+                    provider="resend",
+                    verification_url="",
+                    detail="Alerta de seguridad enviada vía Resend.",
+                )
+            if self._settings.smtp_host.strip() and self._settings.smtp_user.strip():
+                self._send_via_smtp(recipient_email, subject, plain_body, html_body)
+                return EmailDispatchResult(
+                    sent=True,
+                    provider="smtp",
+                    verification_url="",
+                    detail="Alerta de seguridad enviada vía SMTP.",
+                )
+        except EmailDeliveryError:
+            return EmailDispatchResult(
+                sent=False,
+                provider="error",
+                verification_url="",
+                detail="No se pudo entregar el aviso de seguridad.",
+            )
+        return EmailDispatchResult(
+            sent=False,
+            provider="dev-preview",
+            verification_url="",
+            detail="Sin proveedor de correo configurado en este entorno.",
+        )
+
     def _send_via_resend(
         self,
         recipient_email: str,
