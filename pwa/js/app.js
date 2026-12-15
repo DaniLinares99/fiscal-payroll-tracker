@@ -1648,11 +1648,17 @@ function renderPayrollsView(es) {
 
 function renderProfileView(es) {
   const u = state.user;
+  const isAdmin = !state.isDemo && u.role === "admin";
   return `
     <div class="grid-2">
       <div class="panel" style="margin-bottom:0;">
-        <h3>👤 ${es ? "Perfil Fiscal y Preferencias" : "Tax Profile & Preferences"}</h3>
-        <p style="margin-bottom:0.85rem;font-size:0.86rem;color:var(--muted);">NIF: <strong class="sensitive" style="color:var(--text);">${esc(u.nif)}</strong> · 2FA: <strong>${u.totp_enabled ? (es ? "✅ Activo" : "✅ Enabled") : (es ? "⏳ Inactivo" : "⏳ Off")}</strong></p>
+        <div class="panel-head">
+          <div>
+            <h3>👤 ${es ? "Perfil y Preferencias" : "Profile & Preferences"}</h3>
+            <div class="panel-sub"><span class="sensitive">${esc(u.email)}</span> · NIF <strong class="sensitive" style="color:var(--text);">${esc(u.nif)}</strong> · 2FA: <strong>${u.totp_enabled ? (es ? "✅ Activo" : "✅ Enabled") : (es ? "⏳ Inactivo" : "⏳ Off")}</strong></div>
+          </div>
+          <span class="badge-ok">${isAdmin ? "ADMIN · RLS" : "RLS · AES-256"}</span>
+        </div>
         ${!state.isDemo ? `
           <form id="prof-form">
             <div class="field"><label>${es ? "Nombre completo" : "Full name"}</label><input id="pf-name" required value="${esc(u.full_name)}"/></div>
@@ -1674,9 +1680,14 @@ function renderProfileView(es) {
 
       ${!state.isDemo ? `
       <div class="panel" style="margin-bottom:0;">
-        <h3>🔑 ${es ? "Cambiar Contraseña" : "Change Password"}</h3>
+        <div class="panel-head">
+          <div>
+            <h3>🔑 ${es ? "Cambiar Contraseña" : "Change Password"}</h3>
+            <div class="panel-sub">${es ? "Cifrado seguro con Argon2 / bcrypt y rotación de sesión." : "Secure password hashing with automatic session rotation."}</div>
+          </div>
+        </div>
         <form id="pwd-form">
-          <div class="field"><label>${es ? "Contraseña actual" : "Current password"}</label><input id="pw-cur" type="password" required/></div>
+          <div class="field"><label>${es ? "Contraseña actual" : "Current password"}</label><input id="pw-cur" type="password" placeholder="${es ? "Tu contraseña actual" : "Current password"}" required/></div>
           <div class="field"><label>${es ? "Nueva contraseña (mín. 8 caracteres)" : "New password (min 8 chars)"}</label><input id="pw-new" type="password" minlength="8" required/></div>
           <div class="field"><label>${es ? "Confirmar nueva contraseña" : "Confirm new password"}</label><input id="pw-conf" type="password" minlength="8" required/></div>
           <button class="btn btn-secondary btn-sm" type="submit">🔐 ${es ? "Actualizar contraseña" : "Update password"}</button>
@@ -1686,12 +1697,18 @@ function renderProfileView(es) {
 
     ${!state.isDemo ? `
     <div class="panel" style="margin-top:1rem;">
-      <h3>🛡️ ${es ? "Autenticación en 2 Pasos (2FA TOTP) y Sesiones" : "Two-Factor Authentication (2FA TOTP) & Sessions"}</h3>
+      <div class="panel-head">
+        <div>
+          <h3>🛡️ ${es ? "Sesiones Activas, 2FA y Privacidad Zero-PII" : "Active Sessions, 2FA & Zero-PII Privacy"}</h3>
+          <div class="panel-sub">${es ? "Aislamiento por fila en PostgreSQL (RLS), cookies HttpOnly SameSite=Lax y lectura de nóminas 100 % en RAM." : "PostgreSQL Row-Level Security (RLS), HttpOnly SameSite=Lax cookies and 100% in-RAM PDF parsing."}</div>
+        </div>
+      </div>
       <div style="display:flex;gap:0.65rem;flex-wrap:wrap;margin-bottom:0.85rem;">
+        <button id="sec-logout-btn" type="button" class="btn btn-secondary btn-sm">🚪 ${es ? "Cerrar sesión actual" : "Sign out current session"}</button>
+        <button id="logout-all-btn" type="button" class="btn btn-secondary btn-sm">🔒 ${es ? "Cerrar todas las sesiones activas" : "Sign out all sessions"}</button>
         ${!u.totp_enabled
-          ? `<button id="setup-2fa-btn" class="btn btn-primary btn-sm">🔐 ${es ? "Configurar 2FA (TOTP)" : "Set up 2FA (TOTP)"}</button>`
-          : `<form id="dis-2fa-form" style="display:flex;gap:0.5rem;flex-wrap:wrap;"><input id="dis-2fa-code" placeholder="${es ? "Código 2FA para desactivar" : "2FA code to disable"}" style="height:36px;padding:0 0.7rem;border-radius:9px;border:1px solid var(--border);background:#0F172A;color:var(--text);" required/><button class="btn btn-danger btn-sm" type="submit">🔓 ${es ? "Desactivar 2FA" : "Disable 2FA"}</button></form>`}
-        <button id="logout-all-btn" class="btn btn-secondary btn-sm">🚪 ${es ? "Cerrar todas las sesiones activas" : "Sign out all sessions"}</button>
+          ? `<button id="setup-2fa-btn" type="button" class="btn btn-primary btn-sm">🔐 ${es ? "Configurar 2FA (TOTP)" : "Set up 2FA (TOTP)"}</button>`
+          : `<form id="dis-2fa-form" style="display:flex;gap:0.5rem;flex-wrap:wrap;"><input id="dis-2fa-code" placeholder="${es ? "Código 2FA para desactivar" : "2FA code to disable"}" style="height:36px;padding:0 0.7rem;border-radius:9px;border:1px solid var(--border-strong);background:var(--input-bg);color:var(--text);" required/><button class="btn btn-danger btn-sm" type="submit">🔓 ${es ? "Desactivar 2FA" : "Disable 2FA"}</button></form>`}
       </div>
 
       ${state.totpSetup ? `
@@ -1918,18 +1935,21 @@ function renderModals(es) {
 
 function renderApp() {
   const es = state.lang === "es";
-  const navs = [
-    ["dashboard", "📊", "Dashboard"],
-    ["deductions", "🧾", es ? "Renta" : "Tax Aids"],
-    ["oncall", "⏱️", es ? "Guardias" : "On-Call"],
-    ["calendar", "📅", es ? "Calendario" : "Calendar"],
-    ["pensions", "🏦", es ? "Pensiones" : "Pensions"],
-    ["payrolls", "📄", es ? "Nóminas" : "Payslips"],
-    ["profile", "🛡️", es ? "Seguridad" : "Security"],
-  ];
   const isAdmin = !state.isDemo && state.user.role === "admin";
-  if (isAdmin) navs.push(["admin", "⚙️", "Admin"]);
+  const navs = [
+    ["dashboard", "📊", es ? "Centro de Control + IA" : "Command Center + AI", es ? "Dashboard" : "Dashboard"],
+    ["payrolls", "📄", es ? "Nóminas PDF" : "PDF Payslips", es ? "Nóminas" : "Payslips"],
+    ["deductions", "🧾", es ? "Renta y Ayudas" : "Renta & Aids", es ? "Renta" : "Renta"],
+    ["oncall", "⏱️", es ? "Guardias y Horas Extra" : "On-Call & Overtime", es ? "Guardias" : "On-Call"],
+    ["pensions", "🏦", es ? "Plan de Pensiones" : "Pension Plan", es ? "Pensiones" : "Pensions"],
+    ["calendar", "📅", es ? "Calendario Laboral" : "Labor Calendar", es ? "Calendario" : "Calendar"],
+    ["profile", "🛡️", es ? "Seguridad" : "Security", es ? "Seguridad" : "Security"],
+  ];
+  if (isAdmin) navs.push(["admin", "⚙️", es ? "Panel Admin" : "Admin Panel", "Admin"]);
   if (!navs.some((n) => n[0] === state.view)) state.view = "dashboard";
+
+  const activeNav = navs.find((n) => n[0] === state.view) || navs[0];
+  const quickTabs = navs.filter(([id]) => ["dashboard", "payrolls", "deductions", "oncall", "pensions", "calendar"].includes(id));
 
   let bodyHtml = "";
   if (state.view === "dashboard" && state.summary) bodyHtml = renderDashboardView(es);
@@ -1941,49 +1961,77 @@ function renderApp() {
   else if (state.view === "admin" && isAdmin) bodyHtml = renderAdminView(es);
   else bodyHtml = renderProfileView(es);
 
+  const navBtn = (id, icon, label, extraCls = "") =>
+    `<button type="button" class="nav-item ${extraCls} ${state.view === id ? "active" : ""}" data-nav="${id}"><span>${icon}</span><span>${label}</span></button>`;
+
   root.innerHTML = `
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand-row"><img src="/icon.svg" width="28" height="28" alt="FiscalTracker"/><strong>FiscalTracker</strong></div>
-      <div class="panel" style="margin:0;padding:0.85rem;display:grid;gap:0.32rem;">
-        <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;"><strong>${esc(state.user.full_name)}</strong>${isAdmin ? `<span class="badge-warn" style="font-size:0.68rem;">ADMIN</span>` : ""}</div>
-        <div class="sensitive" style="font-size:0.8rem;color:var(--muted);word-break:break-all;">${esc(state.user.email)}</div>
-        <div style="font-size:0.8rem;color:var(--muted);">${state.isDemo ? "🧪 DEMO" : `🔒 NIF <span class="sensitive">${esc(state.user.nif)}</span>`}</div>
-        <div style="font-size:0.8rem;color:var(--muted);">${esc(state.user.autonomous_region)} · ${state.user.annual_payments} ${es ? "pagas" : "payments"}${state.user.is_beckham_regime ? " · Beckham 24%" : ""}</div>
-        <select id="year-select" aria-label="${es ? "Ejercicio fiscal" : "Fiscal year"}" class="year-select">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${es ? "Ejercicio" : "Fiscal year"} ${y}</option>`; }).join("")}</select>
+      <div class="sidebar-brand">
+        <img src="/icon.svg" width="30" height="30" alt="FiscalTracker" style="border-radius:8px;flex-shrink:0;"/>
+        <div>
+          <div class="sidebar-brand-title">FiscalTracker</div>
+          <div class="sidebar-brand-sub">${es ? "Copiloto Fiscal ES" : "Spanish Tax Copilot"}</div>
+        </div>
       </div>
-      ${navs.map(([id, icon, lbl]) => `<button class="nav-item ${state.view === id ? "active" : ""}" data-nav="${id}">${icon} ${lbl}</button>`).join("")}
-      <div style="margin-top:auto;display:grid;gap:0.45rem;">
-        <a class="suite-link" href="${es ? "https://hometracker.es" : "https://hometracker.es/en/"}" target="_blank" rel="noopener">
-          <span class="suite-tag">TRACKER SUITE</span>
-          <span>🏠 HomeTracker · ${es ? "Hipotecas" : "Mortgages"} ↗</span>
-        </a>
-        ${state.installPrompt ? `<button id="install-pwa-btn" class="btn btn-secondary btn-sm" style="width:100%;">📲 ${es ? "Instalar App" : "Install App"}</button>` : ""}
-        <button id="exit-btn" class="btn btn-danger btn-sm" style="width:100%;">${state.isDemo ? (es ? "Salir de Demo" : "Exit Demo") : (es ? "Cerrar sesión" : "Sign out")}</button>
+
+      <div class="nav-group-label">${es ? "MI FISCALIDAD" : "MY FINANCES"}</div>
+      ${navBtn("dashboard", "📊", es ? "Centro de Control + IA" : "Command Center + AI")}
+      ${navBtn("payrolls", "📄", es ? "Nóminas PDF" : "PDF Payslips")}
+      ${navBtn("oncall", "⏱️", es ? "Guardias y Horas Extra" : "On-Call & Overtime")}
+      ${navBtn("pensions", "🏦", es ? "Plan de Pensiones" : "Pension Plan")}
+
+      <div class="nav-group-label">${es ? "RENTA Y CALENDARIO" : "TAX & CALENDAR"}</div>
+      ${navBtn("deductions", "🧾", es ? "Renta y Ayudas" : "Renta & Aids")}
+      ${navBtn("calendar", "📅", es ? "Calendario Laboral" : "Labor Calendar")}
+
+      <div class="nav-group-label">${es ? "CUENTA Y AYUDA" : "ACCOUNT & HELP"}</div>
+      <button type="button" id="sidebar-tour-btn" class="nav-item"><span>🧭</span><span>${es ? "Guía y Ayuda" : "Guide & Help"}</span></button>
+      ${navBtn("profile", "🛡️", es ? "Seguridad" : "Security")}
+      ${isAdmin ? `<hr class="nav-divider"/>${navBtn("admin", "⚙️", es ? "Panel Admin" : "Admin Panel", "nav-admin")}` : ""}
+
+      <div class="sidebar-footer">
+        <div class="suite-row">
+          <span>Tracker Suite</span>
+          <a href="${es ? "https://hometracker.es" : "https://hometracker.es/en/"}" target="_blank" rel="noopener">HomeTracker ↗</a>
+        </div>
+        ${state.installPrompt ? `<button id="install-pwa-btn" type="button" class="btn btn-secondary btn-sm" style="width:100%;">📲 ${es ? "Instalar App" : "Install App"}</button>` : ""}
+        <button id="sidebar-account-btn" type="button" class="btn btn-secondary btn-sm" style="width:100%;" data-nav="profile">${es ? "Cuenta / RGPD" : "Account / GDPR"}</button>
+        ${state.isDemo ? `<button id="exit-btn" type="button" class="btn btn-danger btn-xs" style="width:100%;">${es ? "Salir de Demo" : "Exit Demo"}</button>` : ""}
       </div>
     </aside>
 
     <main class="main-area">
-      <div class="topbar">
-        <div class="topbar-left">
-          <h2 class="topbar-title">${navs.find((n) => n[0] === state.view)[2]}<span class="desktop-only"> · ${state.year}</span></h2>
-          <div class="topbar-tabs" role="tablist" aria-label="${es ? "Navegación rápida de pestañas" : "Quick tab navigation"}">
-            ${navs.map(([id, icon, lbl]) => `<button type="button" role="tab" aria-selected="${state.view === id ? "true" : "false"}" class="tab-pill ${state.view === id ? "active" : ""}" data-nav="${id}"><span>${icon}</span><span>${lbl}</span></button>`).join("")}
+      <header class="topbar-wrap">
+        <div class="topbar">
+          <div class="topbar-left">
+            <h2 class="topbar-title"><span>${activeNav[1]}</span><span>${activeNav[2]}</span></h2>
+          </div>
+          <div class="topbar-actions">
+            <select id="year-select" class="year-select" style="width:auto;margin-top:0;height:34px;padding:0.2rem 1.75rem 0.2rem 0.65rem;font-size:0.78rem;" aria-label="${es ? "Ejercicio fiscal" : "Fiscal year"}">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${y}</option>`; }).join("")}</select>
+            <button id="m-privacy-btn" type="button" class="topbar-icon-btn" title="${es ? "Modo Privacidad (tecla P)" : "Privacy Mode (P key)"}">${state.privacy ? "🙈" : "👁️"}</button>
+            <button id="m-lang-btn" type="button" class="topbar-icon-btn">${state.lang.toUpperCase()}</button>
+            ${isAdmin
+              ? `<button type="button" class="btn btn-primary topbar-cta desktop-only" data-nav="admin">⭐ Admin</button>`
+              : state.isDemo
+                ? `<button id="topbar-demo-exit" type="button" class="btn btn-primary topbar-cta desktop-only">🚀 ${es ? "Crear cuenta" : "Sign up"}</button>`
+                : `<button type="button" class="btn btn-primary topbar-cta desktop-only" data-nav="payrolls">＋ ${es ? "Nómina" : "Payslip"}</button>`}
+            <button id="m-exit-btn" type="button" class="topbar-icon-btn mobile-only" title="${state.isDemo ? (es ? "Salir de Demo" : "Exit Demo") : (es ? "Cerrar sesión" : "Sign out")}">🚪</button>
           </div>
         </div>
-        <div class="topbar-actions">
-          <select id="m-year-select" class="year-select mobile-only" style="width:auto;margin-top:0;height:34px;padding:0.2rem 1.7rem 0.2rem 0.65rem;" aria-label="${es ? "Ejercicio" : "Year"}">${[0, 1, 2, 3, 4].map((i) => { const y = new Date().getFullYear() - i; return `<option value="${y}" ${y === state.year ? "selected" : ""}>${y}</option>`; }).join("")}</select>
-          <button id="m-lang-btn" class="btn btn-secondary btn-sm">${state.lang.toUpperCase()}</button>
-          <button id="m-privacy-btn" class="btn btn-secondary btn-sm" title="${es ? "Modo Privacidad (tecla P)" : "Privacy Mode (P key)"}">${state.privacy ? "🙈" : "👁️"}</button>
-          <button id="m-exit-btn" class="btn btn-danger btn-sm mobile-only" title="${state.isDemo ? (es ? "Salir de Demo" : "Exit Demo") : (es ? "Cerrar sesión" : "Sign out")}">🚪</button>
+        <div class="topbar-tabs" role="tablist" aria-label="${es ? "Navegación rápida de pestañas" : "Quick tab navigation"}">
+          ${quickTabs.map(([id, , , shortLbl]) => `<button type="button" role="tab" aria-selected="${state.view === id ? "true" : "false"}" class="tab-pill ${state.view === id ? "active" : ""}" data-nav="${id}">${shortLbl}</button>`).join("")}
         </div>
+      </header>
+
+      <div class="content-container">
+        ${state.isDemo ? `<div class="alert alert-ok">🧪 <strong>Sandbox Demo 2.0:</strong> ${es ? "Datos sintéticos en memoria (2 pagadores, guardia con discrepancia, comparativa interanual y plan de pensiones)." : "In-memory synthetic data (2 payers, on-call discrepancy, YoY history & pension plan)."}</div>` : ""}
+        ${bodyHtml}
       </div>
-      ${state.isDemo ? `<div class="alert alert-ok">🧪 <strong>Sandbox Demo 2.0:</strong> ${es ? "Datos sintéticos en memoria (2 pagadores, guardia con discrepancia, comparativa interanual y plan de pensiones)." : "In-memory synthetic data (2 payers, on-call discrepancy, YoY history & pension plan)."}</div>` : ""}
-      ${bodyHtml}
     </main>
 
     <nav class="bottom-nav">
-      ${navs.map(([id, icon, lbl]) => `<button class="${state.view === id ? "active" : ""}" data-nav="${id}"><span>${icon}</span><span>${lbl}</span></button>`).join("")}
+      ${navs.map(([id, icon, , shortLbl]) => `<button class="${state.view === id ? "active" : ""}" data-nav="${id}"><span>${icon}</span><span>${shortLbl}</span></button>`).join("")}
     </nav>
   </div>
   ${renderModals(es)}`;
@@ -2008,9 +2056,16 @@ function renderApp() {
   };
   document.getElementById("m-privacy-btn").onclick = togglePrivacy;
   document.getElementById("m-lang-btn").onclick = () => { state.lang = state.lang === "es" ? "en" : "es"; render(); };
-  document.getElementById("exit-btn").onclick = doExit;
+  const exitBtn = document.getElementById("exit-btn");
+  if (exitBtn) exitBtn.onclick = doExit;
+  const secLogoutBtn = document.getElementById("sec-logout-btn");
+  if (secLogoutBtn) secLogoutBtn.onclick = doExit;
+  const topbarDemoExit = document.getElementById("topbar-demo-exit");
+  if (topbarDemoExit) topbarDemoExit.onclick = doExit;
   const mExit = document.getElementById("m-exit-btn");
   if (mExit) mExit.onclick = doExit;
+  const sidebarTourBtn = document.getElementById("sidebar-tour-btn");
+  if (sidebarTourBtn) sidebarTourBtn.onclick = () => { state.tourStep = 0; render(); };
 
   const installBtn = document.getElementById("install-pwa-btn");
   if (installBtn && state.installPrompt) {
