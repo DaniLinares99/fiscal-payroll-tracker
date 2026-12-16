@@ -30,15 +30,18 @@ FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    OMP_THREAD_LIMIT=1 \
     PATH="/opt/venv/bin:$PATH" \
     PYTHONPATH="/app"
 
 WORKDIR /app
 
-# Runtime shared libraries for PostgreSQL & healthchecks
+# Runtime shared libraries for PostgreSQL, healthchecks & Zero-PII local OCR
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     curl \
+    tesseract-ocr \
+    tesseract-ocr-spa \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 appgroup \
     && useradd --uid 10001 --gid appgroup --shell /usr/sbin/nologin --create-home appuser

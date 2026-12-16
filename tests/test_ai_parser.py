@@ -503,3 +503,56 @@ def test_encrypted_pdf_returns_friendly_password_notice_without_ai(
         assert ai_calls == 0
     finally:
         _cleanup_client()
+
+
+def test_local_ocr_fallback_reads_print_to_pdf_without_ai(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import src.api.main as api_main
+
+    client = _setup_client(tmp_path, monkeypatch, db_name="local_ocr.db")
+    ai_calls = 0
+
+    async def fake_post(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        nonlocal ai_calls
+        ai_calls += 1
+        return httpx.Response(200, json={})
+
+    async def fake_ocr(raw_bytes: bytes, **kwargs: Any) -> str:
+        return (
+            "SORIGUÉ, S.A.U.\nA25007832\nNIF 12345678Z\n"
+            "Período de liquidación 01.07.2026 - 31.07.2026\n"
+            "4,85% 3.503,23 /350 Trab.cont.comunes 169,90\n"
+            "1,55% 3.503,23 /370 Trab.desempleo 54,30\n"
+            "0,10% 3.503,23 /380 Trab.formac.profesional 3,50\n"
+            "20,25% 2.935,26 /401 Retención a cta. IRPF 594,39\n"
+            "Base IRPF Total Devengo Total Deducido\n"
+            "2.935,26 3.298,39 885,22\n"
+            "Líquido a percibir 2.413,17 €\n"
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    monkeypatch.setattr(api_main, "extract_ocr_text_async", fake_ocr)
+    try:
+        hdr = _register_and_auth_header(client)
+        # Blank text-less PDF simulating Microsoft Print to PDF
+        blank_pdf = _make_pdf_bytes([])
+        r = client.post(
+            "/api/v1/payrolls/upload",
+            headers=hdr,
+            files={"files": ("2607_NOMINA_JULIO_2026.pdf", blank_pdf, "application/pdf")},
+        )
+        assert r.status_code == 200
+        entry = r.json()["results"][0]
+        assert entry["status"] == "saved"
+        assert entry["engine"] == "local_ocr"
+        assert ai_calls == 0
+
+        payrolls = client.get("/api/v1/payrolls?year=2026", headers=hdr).json()["items"]
+        assert len(payrolls) == 1
+        assert payrolls[0]["month"] == 7
+        assert payrolls[0]["gross_salary"] == "3298.39"
+        assert payrolls[0]["net_salary"] == "2413.17"
+    finally:
+        _cleanup_client()
+

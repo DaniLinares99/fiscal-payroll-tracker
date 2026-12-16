@@ -89,6 +89,7 @@ from src.models import (
     UserProfileRead,
     UserRegisterSchema,
 )
+from src.ocr import extract_ocr_text_async
 from src.oncall import (
     CalloutCreateSchema,
     CalloutReadSchema,
@@ -1380,8 +1381,14 @@ def create_app() -> FastAPI:
                 confident = False
                 reasons: list[str] = []
 
+                used_ocr = False
                 try:
                     raw_text, document_sha256 = extract_raw_pdf_text(raw)
+                    if len(raw_text.strip()) < 40:
+                        ocr_text = await extract_ocr_text_async(raw)
+                        if len(ocr_text.strip()) >= 40:
+                            raw_text = ocr_text
+                            used_ocr = True
                     if raw_text.strip():
                         parsed = parse_payroll_text(
                             raw_text,
@@ -1425,7 +1432,7 @@ def create_app() -> FastAPI:
                             "file": fname,
                             "status": "saved",
                             "id": str(saved.id),
-                            "engine": "local",
+                            "engine": "local_ocr" if used_ocr else "local",
                         }
                     )
                     continue
