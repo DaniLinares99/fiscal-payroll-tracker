@@ -791,7 +791,19 @@ function renderDashboardView(es) {
       <div class="panel"><h3>🗓️ ${es ? "Detalle Mes a Mes" : "Month-by-Month Detail"}</h3>${table}</div>`;
   }
 
+  const firstName = (state.user?.full_name || "").trim().split(/\s+/)[0] || (es ? "de nuevo" : "back");
   return `
+    <div class="dash-hero">
+      <div>
+        <h2 class="dash-hero-title">${es ? `Hola, ${esc(firstName)}` : `Welcome back, ${esc(firstName)}`}</h2>
+        <p class="dash-hero-sub">${es ? `Resumen fiscal ${state.year} · ${esc(state.user?.autonomous_region || "España")} · ${state.user?.annual_payments || 12} pagas` : `Tax summary ${state.year} · ${esc(state.user?.autonomous_region || "Spain")} · ${state.user?.annual_payments || 12} payments`}</p>
+      </div>
+      <div class="dash-hero-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-nav="payrolls">＋ ${es ? "Subir nómina" : "Upload payslip"}</button>
+        ${!state.isDemo ? `<a class="btn btn-sm" href="/api/v1/fiscal/report.pdf?year=${state.year}">⬇️ ${es ? "Informe PDF" : "PDF Report"}</a>` : ""}
+      </div>
+    </div>
+
     <div class="kpi-grid">
       <div class="kpi-card"><div class="kpi-label">${es ? "Bruto YTD" : "Gross YTD"}</div><div class="kpi-val sensitive">${eur(s.total_gross)}</div><div class="kpi-sub">${s.payrolls_count} ${es ? "nóminas" : "payslips"} · ${s.distinct_payers} ${es ? "pagador(es)" : "payer(s)"}</div></div>
       <div class="kpi-card"><div class="kpi-label">${es ? "Neto YTD" : "Net YTD"}</div><div class="kpi-val sensitive">${eur(s.total_net)}</div><div class="kpi-sub">${es ? "Proy. anual:" : "Est. annual:"} <span class="sensitive">${eur(s.projected_annual_gross)}</span></div></div>
