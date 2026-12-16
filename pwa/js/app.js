@@ -1610,7 +1610,9 @@ function renderPayrollsView(es) {
               <button type="button" id="pay-sample-btn" class="btn btn-secondary btn-sm">🧪 ${es ? "Nómina PDF de prueba" : "Sample PDF"}</button>
             </div>
           </form>
-          ${state.bulkUploadReport.length ? `<div style="margin-top:0.75rem;">${state.bulkUploadReport.map((r, idx) => {
+          ${state.bulkUploadReport.length ? `<div style="margin-top:0.75rem;">
+            ${state.bulkUploadReport.length > 1 ? `<div style="display:flex;justify-content:flex-end;margin-bottom:0.35rem;"><button type="button" id="clear-upload-report" class="btn btn-xs">${es ? "Limpiar avisos" : "Clear notices"}</button></div>` : ""}
+            ${state.bulkUploadReport.map((r, idx) => {
             const cls = r.status === "saved" ? "alert-ok" : r.status === "needs_review" ? "alert-warn" : "alert-err";
             const msgTxt = r.status === "saved" ? (es ? "Guardada automáticamente" : "Saved automatically") : esc(r.detail);
             const btnHtml = r.status === "needs_review"
@@ -1618,7 +1620,13 @@ function renderPayrollsView(es) {
               : r.status !== "saved"
                 ? `<button type="button" class="btn btn-secondary btn-xs" data-focus-manual="1">✍️ ${es ? "Rellenar manual" : "Fill manually"}</button>`
                 : "";
-            return `<div class="alert ${cls}" style="margin:0.35rem 0;padding:0.5rem 0.75rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;"><span><strong>${esc(r.file)}</strong>: ${msgTxt}</span>${btnHtml}</div>`;
+            return `<div class="alert ${cls}" style="margin:0.35rem 0;padding:0.55rem 0.75rem;display:flex;justify-content:space-between;align-items:flex-start;gap:0.6rem;">
+              <div style="flex:1;min-width:0;display:grid;gap:0.45rem;">
+                <span><strong>${esc(r.file)}</strong>: ${msgTxt}</span>
+                ${btnHtml ? `<div>${btnHtml}</div>` : ""}
+              </div>
+              <button type="button" class="btn btn-xs" data-dismiss-upload="${idx}" aria-label="${es ? "Cerrar aviso" : "Dismiss notice"}" title="${es ? "Cerrar aviso" : "Dismiss"}">✕</button>
+            </div>`;
           }).join("")}</div>` : ""}
         </div>
 
@@ -2780,6 +2788,15 @@ function renderApp() {
       if (comp) { comp.focus(); comp.scrollIntoView({ behavior: "smooth", block: "center" }); }
     };
   });
+  document.querySelectorAll("[data-dismiss-upload]").forEach((b) => {
+    b.onclick = () => {
+      const idx = Number(b.getAttribute("data-dismiss-upload"));
+      state.bulkUploadReport.splice(idx, 1);
+      render();
+    };
+  });
+  const clearUpBtn = document.getElementById("clear-upload-report");
+  if (clearUpBtn) clearUpBtn.onclick = () => { state.bulkUploadReport = []; render(); };
 
   // Smart auto-calc in Manual Payroll form
   const pGross = document.getElementById("p-gross");
