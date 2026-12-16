@@ -1441,7 +1441,14 @@ def create_app() -> FastAPI:
 
                 ai_candidate = None
                 ai_error_detail: str | None = None
-                if ctx.settings.resolved_gemini_api_key:
+                has_selectable_text = len(raw_text.strip()) >= 40
+                if not has_selectable_text and not reasons:
+                    reasons.append(
+                        "Este PDF parece una imagen o documento escaneado sin texto seleccionable. "
+                        "Sube el PDF digital descargado de tu empresa o introduce los datos en "
+                        "Registro Manual."
+                    )
+                if ctx.settings.resolved_gemini_api_key and has_selectable_text:
                     try:
                         user_repo.check_custom_rate_limit(
                             ai_scope, max_attempts=ai_limit, window_seconds=86400
