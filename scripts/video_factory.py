@@ -224,20 +224,30 @@ def _probe_duration(ffmpeg_bin: str, media_path: Path) -> float:
 
 
 def _group_captions(
-    timings: list[dict[str, Any]], words_per_chunk: int = 4
+    timings: list[dict[str, Any]], max_chars: int = 56
 ) -> list[dict[str, Any]]:
+    """Group word timestamps into natural readable phrases (splitting on punctuation)."""
     chunks: list[dict[str, Any]] = []
-    for i in range(0, len(timings), words_per_chunk):
-        group = timings[i : i + words_per_chunk]
-        if not group:
-            continue
-        chunks.append(
-            {
-                "start": group[0]["start"],
-                "end": group[-1]["end"],
-                "words": group,
-            }
-        )
+    current: list[dict[str, Any]] = []
+    cur_len = 0
+    for w in timings:
+        wt = w["text"]
+        if current and cur_len + len(wt) + 1 > max_chars:
+            chunks.append(
+                {"start": current[0]["start"], "end": current[-1]["end"], "words": current}
+            )
+            current = []
+            cur_len = 0
+        current.append(w)
+        cur_len += len(wt) + 1
+        if wt.endswith((".", "?", "!", ",", ":", ";")) and cur_len >= 18:
+            chunks.append(
+                {"start": current[0]["start"], "end": current[-1]["end"], "words": current}
+            )
+            current = []
+            cur_len = 0
+    if current:
+        chunks.append({"start": current[0]["start"], "end": current[-1]["end"], "words": current})
     return chunks
 
 
@@ -290,29 +300,47 @@ def _draw_dynamic_overlays(
 
     if active_chunk is not None:
         words = active_chunk["words"]
-        full_phrase = " ".join(w["text"] for w in words)
-        pb = draw.textbbox((0, 0), full_phrase, font=f_cap)
-        pw = pb[2] - pb[0]
-        ph = pb[3] - pb[1]
-        box_w = min(WIDTH - 88, pw + 68)
-        box_x = (WIDTH - box_w) // 2
-        box_y = 1448
+        max_line_w = WIDTH - 170
+        space_w = draw.textbbox((0, 0), " ", font=f_cap)[2]
+        lines: list[list[dict[str, Any]]] = []
+        cur_line: list[dict[str, Any]] = []
+        cur_w = 0
+        for w in words:
+            ww = draw.textbbox((0, 0), w["text"], font=f_cap)[2]
+            if cur_line and cur_w + space_w + ww > max_line_w:
+                lines.append(cur_line)
+                cur_line = [w]
+                cur_w = ww
+            else:
+                cur_w = ww if not cur_line else cur_w + space_w + ww
+                cur_line.append(w)
+        if cur_line:
+            lines.append(cur_line)
+
+        line_h = 54
+        total_text_h = len(lines) * line_h
+        box_w = WIDTH - 104
+        box_x = 52
+        box_y = 1438 if len(lines) <= 2 else 1412
         draw.rounded_rectangle(
-            (box_x, box_y, box_x + box_w, box_y + ph + 50),
+            (box_x, box_y, box_x + box_w, box_y + total_text_h + 40),
             radius=26,
             fill=(15, 23, 42, 238),
             outline=(52, 211, 153, 135),
             width=2,
         )
-        cur_x = (WIDTH - pw) // 2
-        text_y = box_y + 20
-        space_w = draw.textbbox((0, 0), " ", font=f_cap)[2]
-        for w in words:
-            wt = w["text"]
-            is_active = w["start"] - 0.03 <= t <= w["end"] + 0.08
-            draw.text((cur_x, text_y), wt, font=f_cap, fill=EMERALD_BRIGHT if is_active else TEXT)
-            wb = draw.textbbox((0, 0), wt, font=f_cap)
-            cur_x += (wb[2] - wb[0]) + space_w
+        for li, line_words in enumerate(lines):
+            phrase = " ".join(w["text"] for w in line_words)
+            lw = draw.textbbox((0, 0), phrase, font=f_cap)[2]
+            cur_x = (WIDTH - lw) // 2
+            text_y = box_y + 18 + li * line_h
+            for w in line_words:
+                wt = w["text"]
+                is_active = w["start"] - 0.03 <= t <= w["end"] + 0.08
+                draw.text(
+                    (cur_x, text_y), wt, font=f_cap, fill=EMERALD_BRIGHT if is_active else TEXT
+                )
+                cur_x += draw.textbbox((0, 0), wt, font=f_cap)[2] + space_w
 
     return out
 
@@ -383,8 +411,8 @@ def build_video(script_path: Path, output_dir: Path) -> tuple[Path, Path]:
                 mascot_cache[mood] = _load_mascot_badge(repo_root, mood)
             slide_mascots.append(mascot_cache[mood])
 
-        caption_chunks = _group_captions(timings, words_per_chunk=4)
-        f_cap = _load_font(46, bold=True)
+        caption_chunks = _group_captions(timings, max_chars=56)
+        f_cap = _load_font(42, bold=True)
         total_frames = math.ceil(total_dur * FPS)
 
         cmd = [
