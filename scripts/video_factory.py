@@ -1,10 +1,10 @@
-"""Tracker FinTech Suite — Dynamic 9:16 Vertical Video Factory v2 (1080x1920 @ 30fps).
+"""Tracker FinTech Suite — Dynamic 9:16 Vertical Video Factory v3 (Mascot + Slide Transitions).
 
-Upgrades over v1:
-- Single continuous Spanish neural voiceover (WordBoundary timestamps) -> zero awkward pauses.
-- Dynamic TikTok/Shorts-style word-highlighted captions synchronized to the millisecond.
-- Smooth animated progress bar, subtle Ken Burns zoom & fast 3-5s visual scene changes.
-- Exact Tracker FinTech Suite Dark FinTech identity (#0B1120 + #10B981).
+Features:
+- Continuous fluid Spanish neural voiceover (edge-tts WordBoundary timestamps).
+- Reusable animated Tracker Suite Mascot (alert / explain / happy) with gentle float motion.
+- Snappy 0.22s ease-out slide transitions between fast 3-4s scenes + subtle Ken Burns zoom.
+- Word-highlighted live captions synchronized to the millisecond + continuous progress bar.
 
 Usage:
     python scripts/video_factory.py scripts/episodes/ep01_dos_pagadores.json
@@ -55,6 +55,29 @@ def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | Ima
     return ImageFont.load_default()
 
 
+def _load_mascot_badge(repo_root: Path, mood: str, size: int = 330) -> Image.Image | None:
+    """Load a circular/rounded glowing emerald mascot badge for reuse across videos."""
+    path = repo_root / "scripts" / "assets" / f"mascot_{mood}.jpg"
+    if not path.exists():
+        return None
+    raw = Image.open(path).convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+    mask = Image.new("L", (size, size), 0)
+    mdraw = ImageDraw.Draw(mask)
+    mdraw.rounded_rectangle((0, 0, size - 1, size - 1), radius=54, fill=255)
+
+    badge = Image.new("RGBA", (size + 16, size + 16), (0, 0, 0, 0))
+    bdraw = ImageDraw.Draw(badge)
+    bdraw.rounded_rectangle(
+        (2, 2, size + 13, size + 13),
+        radius=58,
+        fill=(11, 17, 32, 255),
+        outline=(52, 211, 153, 210),
+        width=4,
+    )
+    badge.paste(raw, (8, 8), mask)
+    return badge
+
+
 def _render_base_card(
     *,
     slide: dict[str, Any],
@@ -62,94 +85,90 @@ def _render_base_card(
     cta_footer: str,
     repo_root: Path,
 ) -> Image.Image:
-    """Render the static background + card layout for a slide (reused across frames)."""
+    """Render the static Dark FinTech card layout for a scene."""
     img = Image.new("RGB", (WIDTH, HEIGHT), BG_COLOR)
     draw = ImageDraw.Draw(img, "RGBA")
 
-    # Ambient radial glows
-    draw.ellipse((-260, -180, 620, 620), fill=(16, 185, 129, 32))
-    draw.ellipse((480, 1220, 1340, 2080), fill=(59, 130, 246, 28))
+    draw.ellipse((-260, -180, 620, 620), fill=(16, 185, 129, 34))
+    draw.ellipse((480, 1220, 1340, 2080), fill=(59, 130, 246, 30))
 
-    # Brand pill
+    # Top brand pill
     f_pill = _load_font(28, bold=True)
     pill_text = brand_tag.upper()
     bbox = draw.textbbox((0, 0), pill_text, font=f_pill)
     pw = (bbox[2] - bbox[0]) + 60
     px = (WIDTH - pw) // 2
     draw.rounded_rectangle(
-        (px, 122, px + pw, 186),
-        radius=32,
+        (px, 118, px + pw, 180),
+        radius=31,
         fill=(16, 185, 129, 34),
-        outline=(52, 211, 153, 145),
+        outline=(52, 211, 153, 150),
         width=2,
     )
-    draw.text((px + 30, 137), pill_text, font=f_pill, fill=EMERALD_BRIGHT)
+    draw.text((px + 30, 132), pill_text, font=f_pill, fill=EMERALD_BRIGHT)
 
-    # Main card (leaves clean breathing room at bottom for live captions)
-    card_top = 235
-    card_bottom = 1320
+    # Card area
+    has_mascot = bool(str(slide.get("mascot", "")).strip())
+    card_top = 220
+    card_bottom = 1015 if has_mascot else 1330
     draw.rounded_rectangle(
         (68, card_top, WIDTH - 68, card_bottom),
         radius=36,
-        fill=(17, 24, 39, 236),
-        outline=(16, 185, 129, 120) if slide.get("accent") else (148, 163, 184, 62),
+        fill=(17, 24, 39, 238),
+        outline=(16, 185, 129, 135) if slide.get("accent") else (148, 163, 184, 64),
         width=3,
     )
 
-    y = card_top + 56
+    y = card_top + 52
     kicker = str(slide.get("kicker", "")).strip()
     if kicker:
         f_kicker = _load_font(32, bold=True)
-        draw.text((118, y), kicker.upper(), font=f_kicker, fill=EMERALD_BRIGHT)
-        y += 58
+        draw.text((116, y), kicker.upper(), font=f_kicker, fill=EMERALD_BRIGHT)
+        y += 54
 
-    # Headline
-    f_title = _load_font(64, bold=True)
-    for line in textwrap.wrap(str(slide.get("headline", "")), width=22):
-        draw.text((118, y), line, font=f_title, fill=TEXT)
-        y += 78
+    f_title = _load_font(62, bold=True)
+    for line in textwrap.wrap(str(slide.get("headline", "")), width=23):
+        draw.text((116, y), line, font=f_title, fill=TEXT)
+        y += 74
 
-    # Metric callout
     metric = str(slide.get("metric", "")).strip()
     if metric:
-        y += 22
+        y += 18
         draw.rounded_rectangle(
-            (118, y, WIDTH - 118, y + 142),
+            (116, y, WIDTH - 116, y + 132),
             radius=24,
-            fill=(16, 185, 129, 28),
-            outline=(52, 211, 153, 140),
+            fill=(16, 185, 129, 30),
+            outline=(52, 211, 153, 150),
             width=2,
         )
-        f_metric = _load_font(64, bold=True)
+        f_metric = _load_font(62, bold=True)
         mb = draw.textbbox((0, 0), metric, font=f_metric)
         mx = (WIDTH - (mb[2] - mb[0])) // 2
-        draw.text((mx, y + 32), metric, font=f_metric, fill=EMERALD_BRIGHT)
-        y += 174
+        draw.text((mx, y + 28), metric, font=f_metric, fill=EMERALD_BRIGHT)
+        y += 160
 
-    # Body text
     body = str(slide.get("body", "")).strip()
     if body:
-        y += 16
-        f_body = _load_font(39, bold=False)
-        for line in textwrap.wrap(body, width=35):
-            draw.text((118, y), line, font=f_body, fill=MUTED)
-            y += 52
+        y += 12
+        f_body = _load_font(38, bold=False)
+        for line in textwrap.wrap(body, width=36):
+            draw.text((116, y), line, font=f_body, fill=MUTED)
+            y += 50
 
-    # Optional screenshot preview
     image_rel = str(slide.get("image", "")).strip()
     if image_rel:
         shot_path = repo_root / image_rel
         if shot_path.exists():
             shot = Image.open(shot_path).convert("RGB")
             max_w = WIDTH - 240
-            max_h = max(220, card_bottom - y - 42)
+            max_h = max(200, card_bottom - y - 36)
             shot.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
             sx = (WIDTH - shot.width) // 2
-            sy = y + 18
+            sy = y + 16
             draw.rounded_rectangle(
                 (sx - 6, sy - 6, sx + shot.width + 6, sy + shot.height + 6),
                 radius=22,
-                outline=(52, 211, 153, 160),
+                outline=(52, 211, 153, 165),
                 width=3,
             )
             img.paste(shot, (sx, sy))
@@ -159,8 +178,8 @@ def _render_base_card(
     cb = draw.textbbox((0, 0), cta_footer, font=f_cta)
     cw = (cb[2] - cb[0]) + 80
     cx = (WIDTH - cw) // 2
-    draw.rounded_rectangle((cx, 1665, cx + cw, 1748), radius=42, fill=EMERALD)
-    draw.text((cx + 40, 1684), cta_footer, font=f_cta, fill=(3, 21, 14))
+    draw.rounded_rectangle((cx, 1675, cx + cw, 1756), radius=41, fill=EMERALD)
+    draw.text((cx + 40, 1693), cta_footer, font=f_cta, fill=(3, 21, 14))
 
     return img
 
@@ -168,7 +187,7 @@ def _render_base_card(
 async def _synthesize_full_tts_with_timings(
     full_text: str, out_mp3: Path, *, voice: str, rate: str
 ) -> list[dict[str, Any]]:
-    """Synthesize continuous speech and capture exact WordBoundary timestamps."""
+    """Synthesize continuous fluid narration and capture exact WordBoundary timestamps."""
     comm = edge_tts.Communicate(text=full_text, voice=voice, rate=rate, boundary="WordBoundary")
     timings: list[dict[str, Any]] = []
     with out_mp3.open("wb") as audio_file:
@@ -207,7 +226,6 @@ def _probe_duration(ffmpeg_bin: str, media_path: Path) -> float:
 def _group_captions(
     timings: list[dict[str, Any]], words_per_chunk: int = 4
 ) -> list[dict[str, Any]]:
-    """Group word timestamps into punchy 3-4 word dynamic caption phrases."""
     chunks: list[dict[str, Any]] = []
     for i in range(0, len(timings), words_per_chunk):
         group = timings[i : i + words_per_chunk]
@@ -223,28 +241,47 @@ def _group_captions(
     return chunks
 
 
+def _ease_out_cubic(x: float) -> float:
+    x = min(1.0, max(0.0, x))
+    return 1.0 - (1.0 - x) ** 3
+
+
 def _draw_dynamic_overlays(
     frame: Image.Image,
     *,
     t: float,
+    local_t: float,
     total_dur: float,
+    mascot: Image.Image | None,
     caption_chunks: list[dict[str, Any]],
     f_cap: ImageFont.FreeTypeFont | ImageFont.ImageFont,
 ) -> Image.Image:
-    """Draw smooth animated progress bar + word-highlighted live captions."""
+    """Draw continuous progress bar, floating animated mascot, and word-synced captions."""
     out = frame.copy()
     draw = ImageDraw.Draw(out, "RGBA")
 
-    # Continuous top progress bar
+    # Continuous emerald progress bar
     margin = 64
     bar_w = WIDTH - margin * 2
-    draw.rounded_rectangle((margin, 68, margin + bar_w, 80), radius=6, fill=(148, 163, 184, 55))
+    draw.rounded_rectangle((margin, 64, margin + bar_w, 76), radius=6, fill=(148, 163, 184, 55))
     frac = min(1.0, max(0.02, t / max(0.1, total_dur)))
     draw.rounded_rectangle(
-        (margin, 68, margin + int(bar_w * frac), 80), radius=6, fill=EMERALD_BRIGHT
+        (margin, 64, margin + int(bar_w * frac), 76), radius=6, fill=EMERALD_BRIGHT
     )
 
-    # Find active caption chunk
+    # Floating animated Tracker Suite mascot (gentle vertical bob + pop-in on scene start)
+    if mascot is not None:
+        pop = _ease_out_cubic(local_t / 0.22)
+        scale = 0.88 + 0.12 * pop
+        mw = max(1, int(mascot.width * scale))
+        mh = max(1, int(mascot.height * scale))
+        m_img = mascot.resize((mw, mh), Image.Resampling.BILINEAR) if scale < 0.999 else mascot
+        bob = int(math.sin(t * 4.5) * 9)
+        mx = (WIDTH - mw) // 2
+        my = 1048 + bob + int((1.0 - pop) * 28)
+        out.paste(m_img, (mx, my), m_img)
+
+    # Live word-highlighted captions
     active_chunk: dict[str, Any] | None = None
     for ch in caption_chunks:
         if ch["start"] - 0.05 <= t <= ch["end"] + 0.25:
@@ -257,26 +294,23 @@ def _draw_dynamic_overlays(
         pb = draw.textbbox((0, 0), full_phrase, font=f_cap)
         pw = pb[2] - pb[0]
         ph = pb[3] - pb[1]
-        box_w = min(WIDTH - 96, pw + 72)
+        box_w = min(WIDTH - 88, pw + 68)
         box_x = (WIDTH - box_w) // 2
-        box_y = 1435
+        box_y = 1448
         draw.rounded_rectangle(
-            (box_x, box_y, box_x + box_w, box_y + ph + 54),
+            (box_x, box_y, box_x + box_w, box_y + ph + 50),
             radius=26,
-            fill=(15, 23, 42, 235),
-            outline=(52, 211, 153, 125),
+            fill=(15, 23, 42, 238),
+            outline=(52, 211, 153, 135),
             width=2,
         )
-
-        # Render each word, highlighting the currently spoken word in emerald bright
         cur_x = (WIDTH - pw) // 2
-        text_y = box_y + 22
+        text_y = box_y + 20
         space_w = draw.textbbox((0, 0), " ", font=f_cap)[2]
         for w in words:
             wt = w["text"]
             is_active = w["start"] - 0.03 <= t <= w["end"] + 0.08
-            color = EMERALD_BRIGHT if is_active else TEXT
-            draw.text((cur_x, text_y), wt, font=f_cap, fill=color)
+            draw.text((cur_x, text_y), wt, font=f_cap, fill=EMERALD_BRIGHT if is_active else TEXT)
             wb = draw.textbbox((0, 0), wt, font=f_cap)
             cur_x += (wb[2] - wb[0]) + space_w
 
@@ -288,7 +322,7 @@ def build_video(script_path: Path, output_dir: Path) -> tuple[Path, Path]:
     spec = json.loads(script_path.read_text(encoding="utf-8"))
     slug = str(spec["slug"])
     voice = str(spec.get("voice", "es-ES-AlvaroNeural"))
-    rate = str(spec.get("rate", "+14%"))
+    rate = str(spec.get("rate", "+16%"))
     brand_tag = str(spec.get("brand_tag", "TRACKER SUITE · FISCALTRACKER"))
     cta_footer = str(spec.get("cta_footer", "fiscaltracker.es · 100 % Gratis"))
     slides: list[dict[str, Any]] = list(spec["slides"])
@@ -298,7 +332,6 @@ def build_video(script_path: Path, output_dir: Path) -> tuple[Path, Path]:
     final_mp4 = output_dir / f"{slug}.mp4"
     caption_txt = output_dir / f"{slug}_caption.txt"
 
-    # Build one continuous narration string for fluid, natural pacing
     slide_word_counts: list[int] = []
     narration_parts: list[str] = []
     for sl in slides:
@@ -313,9 +346,9 @@ def build_video(script_path: Path, output_dir: Path) -> tuple[Path, Path]:
         timings = asyncio.run(
             _synthesize_full_tts_with_timings(full_narration, full_mp3, voice=voice, rate=rate)
         )
-        total_dur = _probe_duration(ffmpeg_bin, full_mp3) + 0.35
+        total_dur = _probe_duration(ffmpeg_bin, full_mp3) + 0.30
 
-        # Map each slide's start/end time from real word boundaries
+        # Map each slide's start/end from real word boundaries
         slide_ranges: list[tuple[float, float]] = []
         cursor = 0
         total_words = sum(slide_word_counts)
@@ -327,7 +360,7 @@ def build_video(script_path: Path, output_dir: Path) -> tuple[Path, Path]:
             else:
                 start_t = total_dur * (cursor / total_words)
                 end_t = total_dur * ((cursor + wc) / total_words)
-            slide_ranges.append((start_t, max(start_t + 0.5, end_t)))
+            slide_ranges.append((start_t, max(start_t + 0.4, end_t)))
             cursor += wc
 
         base_slides = [
@@ -339,11 +372,21 @@ def build_video(script_path: Path, output_dir: Path) -> tuple[Path, Path]:
             )
             for sl in slides
         ]
+        mascot_cache: dict[str, Image.Image | None] = {}
+        slide_mascots: list[Image.Image | None] = []
+        for sl in slides:
+            mood = str(sl.get("mascot", "")).strip().lower()
+            if not mood:
+                slide_mascots.append(None)
+                continue
+            if mood not in mascot_cache:
+                mascot_cache[mood] = _load_mascot_badge(repo_root, mood)
+            slide_mascots.append(mascot_cache[mood])
+
         caption_chunks = _group_captions(timings, words_per_chunk=4)
         f_cap = _load_font(46, bold=True)
-
-        # Stream raw RGB24 frames directly to ffmpeg stdin (fast, zero temp PNG bloat)
         total_frames = math.ceil(total_dur * FPS)
+
         cmd = [
             ffmpeg_bin,
             "-y",
@@ -388,28 +431,38 @@ def build_video(script_path: Path, output_dir: Path) -> tuple[Path, Path]:
         try:
             for f_idx in range(total_frames):
                 t = f_idx / FPS
-                # Determine active slide
                 s_idx = len(slides) - 1
                 for i, (_st, en) in enumerate(slide_ranges):
                     if t <= en:
                         s_idx = i
                         break
                 st, en = slide_ranges[s_idx]
-                local_frac = min(1.0, max(0.0, (t - st) / max(0.2, en - st)))
+                local_t = max(0.0, t - st)
+                local_frac = min(1.0, local_t / max(0.2, en - st))
 
-                # Subtle smooth Ken Burns zoom (1.00 -> 1.035) for dynamic feel
+                # Subtle zoom on current slide
                 base = base_slides[s_idx]
-                zoom = 1.0 + 0.035 * local_frac
+                zoom = 1.0 + 0.03 * local_frac
                 zw, zh = int(WIDTH * zoom), int(HEIGHT * zoom)
                 zoomed = base.resize((zw, zh), Image.Resampling.BILINEAR)
-                left = (zw - WIDTH) // 2
-                top = (zh - HEIGHT) // 2
-                cropped = zoomed.crop((left, top, left + WIDTH, top + HEIGHT))
+                cur_img = zoomed.crop(
+                    ((zw - WIDTH) // 2, (zh - HEIGHT) // 2, (zw + WIDTH) // 2, (zh + HEIGHT) // 2)
+                )
+
+                # Snappy 0.22s horizontal slide-in transition from previous scene
+                if s_idx > 0 and local_t < 0.22:
+                    p = _ease_out_cubic(local_t / 0.22)
+                    shift = int((1.0 - p) * WIDTH)
+                    comp = base_slides[s_idx - 1].copy()
+                    comp.paste(cur_img, (shift, 0))
+                    cur_img = comp
 
                 frame = _draw_dynamic_overlays(
-                    cropped,
+                    cur_img,
                     t=t,
+                    local_t=local_t,
                     total_dur=total_dur,
+                    mascot=slide_mascots[s_idx],
                     caption_chunks=caption_chunks,
                     f_cap=f_cap,
                 )
@@ -432,12 +485,12 @@ def build_video(script_path: Path, output_dir: Path) -> tuple[Path, Path]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build dynamic 9:16 Tracker Suite Short/Reel v2.")
+    parser = argparse.ArgumentParser(description="Build dynamic 9:16 Tracker Suite Short/Reel v3.")
     parser.add_argument("script", type=Path, help="Path to episode JSON script.")
     parser.add_argument("--out", type=Path, default=Path("output"), help="Output directory.")
     args = parser.parse_args()
     mp4, cap = build_video(args.script, args.out)
-    print(f"Video v2 generated: {mp4} ({mp4.stat().st_size // 1024} KB)")
+    print(f"Video v3 generated: {mp4} ({mp4.stat().st_size // 1024} KB)")
     print(f"Caption saved:      {cap}")
     return 0
 
