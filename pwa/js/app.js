@@ -800,6 +800,7 @@ function renderDashboardView(es) {
       </div>
       <div class="dash-hero-actions">
         <button type="button" class="btn btn-primary btn-sm" data-nav="payrolls">＋ ${es ? "Subir nómina" : "Upload payslip"}</button>
+        <button id="dash-share-summary" type="button" class="btn btn-sm" title="${es ? "Copia un resumen sin tu sueldo ni datos personales" : "Copy a summary without salary or personal data"}">🔗 ${es ? "Compartir (sin PII)" : "Share (Zero-PII)"}</button>
         ${!state.isDemo ? `<a class="btn btn-sm" href="/api/v1/fiscal/report.pdf?year=${state.year}">⬇️ ${es ? "Informe PDF" : "PDF Report"}</a>` : ""}
       </div>
     </div>
@@ -2235,6 +2236,16 @@ function renderApp() {
       const ex = state.aiExplanation;
       const txt = `${ex.headline}\n${ex.summary}\n• ${(ex.key_drivers || []).join("\n• ")}\nAcciones:\n- ${(ex.recommended_actions || []).join("\n- ")}`;
       copyText(txt, es ? "Diagnóstico copiado al portapapeles." : "Diagnostic copied to clipboard.");
+    };
+  }
+  const dashShareBtn = document.getElementById("dash-share-summary");
+  if (dashShareBtn && state.summary) {
+    dashShareBtn.onclick = () => {
+      const s = state.summary;
+      const txt = es
+        ? `📊 Acabo de revisar mi proyección IRPF ${state.year} (${state.user?.autonomous_region || "España"}): tipo efectivo ${pct(s.effective_irpf_rate)} · estado: ${s.retention_label}. Calculado gratis y sin guardar PDFs en https://fiscaltracker.es`
+        : `📊 Checked my ${state.year} Spanish IRPF forecast (${state.user?.autonomous_region || "Spain"}): effective rate ${pct(s.effective_irpf_rate)} · status: ${s.retention_label}. Free & Zero-PII at https://fiscaltracker.es`;
+      copyText(txt, es ? "Resumen sin datos personales copiado para compartir." : "Zero-PII summary copied to clipboard.");
     };
   }
   const dashGoDed = document.getElementById("dash-go-deductions");

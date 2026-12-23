@@ -48,11 +48,13 @@ htmlcov/
 *.sqlite3
 *.sqlite3-journal
 
-# Sample / uploaded sensitive PDFs
+# Sample / uploaded sensitive PDFs & local video/OAuth outputs
 data/*
 !data/tax_rules/
 !data/tax_rules/*.json
 uploads/
+output/
+credentials/
 *.pdf
 
 # IDEs & OS

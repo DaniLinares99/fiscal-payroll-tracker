@@ -428,6 +428,58 @@
       margin: 0 auto 1.6rem;
     }
 
+    /* Interactive Quick IRPF Calculator (CRO) */
+    .quick-calc {
+      margin-top: 2rem;
+      background: linear-gradient(135deg, rgba(17, 24, 39, 0.92), rgba(15, 23, 42, 0.85));
+      border: 1px solid var(--border-accent);
+      border-radius: 20px;
+      padding: 1.6rem;
+      box-shadow: 0 20px 50px -24px rgba(16, 185, 129, 0.35);
+    }
+    .qc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 0.9rem;
+      margin: 1rem 0 1.2rem;
+    }
+    .qc-field label {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-bottom: 0.3rem;
+      font-weight: 600;
+    }
+    .qc-field input, .qc-field select {
+      width: 100%;
+      height: 44px;
+      padding: 0 0.85rem;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(11, 17, 32, 0.9);
+      color: var(--text);
+      font-size: 0.95rem;
+      font-family: inherit;
+    }
+    .qc-field input:focus, .qc-field select:focus {
+      outline: none;
+      border-color: var(--emerald);
+    }
+    .qc-results {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 0.8rem;
+      margin-bottom: 1.1rem;
+    }
+    .qc-kpi {
+      background: rgba(11, 17, 32, 0.72);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.85rem 1rem;
+    }
+    .qc-kpi span { display: block; font-size: 0.76rem; color: var(--muted); }
+    .qc-kpi strong { font-size: 1.28rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+
     footer {
       border-top: 1px solid var(--border);
       padding: 2rem 0 2.5rem;
@@ -501,9 +553,9 @@
             </a>
           </div>
           <div class="hero-meta">
-            <span><strong class="check">✓</strong> Sin guardar tus PDFs en disco</span>
-            <span><strong class="check">✓</strong> Compatible con Sage, A3Nom, Meta4 y Workday</span>
-            <span><strong class="check">✓</strong> Informe fiscal PDF descargable</span>
+            <span><strong class="check">✓</strong> 100 % Gratis · Sin guardar tus PDFs en disco</span>
+            <span><strong class="check">✓</strong> Datos cifrados en la UE (PostgreSQL RLS)</span>
+            <span><strong class="check">✓</strong> Compatible con Sage, A3Nom, SAP, Meta4 y Workday</span>
           </div>
         </div>
 
@@ -517,6 +569,48 @@
             <span>● 19 Escalas CCAA LIRPF</span>
             <span>● Importación PDF &amp; Google Drive</span>
           </div>
+        </div>
+      </div>
+
+      <div class="container">
+        <div class="quick-calc" id="calculadora-rapida">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+            <div>
+              <span style="font-size:0.74rem;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:var(--emerald-bright);">⚡ Calculadora instantánea sin registro</span>
+              <h2 style="font-size:1.25rem;margin-top:0.2rem;">Estima tu sueldo neto e IRPF 2026 en 5 segundos</h2>
+            </div>
+            <a class="btn btn-primary" href="https://app.fiscaltracker.es" rel="noopener">📄 Subir nómina PDF para cálculo exacto →</a>
+          </div>
+          <div class="qc-grid">
+            <div class="qc-field">
+              <label for="qc-gross">Salario bruto anual (€)</label>
+              <input id="qc-gross" type="number" min="12000" max="300000" step="500" value="38000" />
+            </div>
+            <div class="qc-field">
+              <label for="qc-ccaa">Comunidad Autónoma</label>
+              <select id="qc-ccaa">
+                <option value="madrid" selected>Madrid</option>
+                <option value="cataluna">Cataluña</option>
+                <option value="andalucia">Andalucía</option>
+                <option value="valencia">Comunidad Valenciana</option>
+                <option value="general">Resto de España (Estatal)</option>
+              </select>
+            </div>
+            <div class="qc-field">
+              <label for="qc-pays">Número de pagas</label>
+              <select id="qc-pays">
+                <option value="12" selected>12 pagas</option>
+                <option value="14">14 pagas</option>
+              </select>
+            </div>
+          </div>
+          <div class="qc-results">
+            <div class="qc-kpi"><span>Neto mensual estimado</span><strong id="qc-net" style="color:var(--emerald-bright);">2.345 €</strong></div>
+            <div class="qc-kpi"><span>IRPF anual estimado</span><strong id="qc-irpf">7.390 €</strong></div>
+            <div class="qc-kpi"><span>Tipo efectivo IRPF</span><strong id="qc-rate">19,4 %</strong></div>
+            <div class="qc-kpi"><span>Seg. Social obrera (6,50 %)</span><strong id="qc-ss">2.470 €</strong></div>
+          </div>
+          <p style="font-size:0.78rem;color:var(--muted);">Estimación orientativa 2026 (soltero, sin hijos, MEI 0,15 %, base máx. SS 5.101,20 €/mes). <a href="https://app.fiscaltracker.es/?demo=1" style="color:var(--emerald-bright);text-decoration:underline;">Prueba la app completa con tus deducciones, 2 pagadores y plan de pensiones →</a></p>
         </div>
       </div>
     </section>
@@ -657,5 +751,47 @@
       </div>
     </div>
   </footer>
+  <script>
+    (function () {
+      const grossEl = document.getElementById("qc-gross");
+      const ccaaEl = document.getElementById("qc-ccaa");
+      const paysEl = document.getElementById("qc-pays");
+      if (!grossEl || !ccaaEl || !paysEl) return;
+      const brackets = [
+        [12450, 0.19],
+        [20200, 0.24],
+        [35200, 0.30],
+        [60000, 0.37],
+        [300000, 0.45],
+        [Infinity, 0.47],
+      ];
+      const adj = { madrid: -0.008, cataluna: 0.012, andalucia: -0.004, valencia: 0.01, general: 0 };
+      const fmt = (n) => Math.round(n).toLocaleString("es-ES") + " €";
+      function calc() {
+        const g = Math.max(0, Number(grossEl.value) || 0);
+        const pays = Number(paysEl.value) === 14 ? 14 : 12;
+        const ssBase = Math.min(g, 5101.2 * 12);
+        const ss = ssBase * 0.065;
+        const base = Math.max(0, g - ss - 2000);
+        let tax = 0, prev = 0;
+        for (const [lim, r] of brackets) {
+          if (base <= prev) break;
+          tax += (Math.min(base, lim) - prev) * r;
+          prev = lim;
+        }
+        const minTax = Math.min(base, 5550) * 0.19;
+        const irpf = Math.max(0, (tax - minTax) + base * (adj[ccaaEl.value] || 0));
+        const netYear = Math.max(0, g - ss - irpf);
+        document.getElementById("qc-net").textContent = fmt(netYear / pays);
+        document.getElementById("qc-irpf").textContent = fmt(irpf);
+        document.getElementById("qc-rate").textContent = (g > 0 ? ((irpf / g) * 100).toFixed(1).replace(".", ",") : "0,0") + " %";
+        document.getElementById("qc-ss").textContent = fmt(ss);
+      }
+      grossEl.addEventListener("input", calc);
+      ccaaEl.addEventListener("change", calc);
+      paysEl.addEventListener("change", calc);
+      calc();
+    })();
+  </script>
 </body>
 </html>

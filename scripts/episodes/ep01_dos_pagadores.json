@@ -1,0 +1,43 @@
+{
+  "slug": "ep01_dos_pagadores",
+  "brand_tag": "TRACKER SUITE · FISCALTRACKER",
+  "cta_footer": "fiscaltracker.es · 100 % Gratis",
+  "voice": "es-ES-AlvaroNeural",
+  "rate": "+8%",
+  "title": "¿Por qué tener 2 pagadores te hace pagar en la Renta? #Shorts",
+  "description": "Si has cambiado de empresa en España este año, ojo con el Art. 96 LIRPF: el límite baja de 22.000 € a 15.876 € y cada empresa retiene como si fuera tu único sueldo.\n\nCompruébalo gratis y sin guardar tus PDFs en disco en https://fiscaltracker.es\nSimula tu hipoteca con tu neto real en https://hometracker.es",
+  "hashtags": ["#IRPF", "#Renta2026", "#Nomina", "#FinanzasPersonales", "#España", "#FiscalTracker", "#Shorts"],
+  "slides": [
+    {
+      "kicker": "ALERTA RENTA ESPAÑA",
+      "headline": "¿Has cambiado de empresa este año?",
+      "metric": "+800 € a pagar",
+      "body": "Aunque ganes exactamente el mismo sueldo, Hacienda puede darte un susto en junio.",
+      "accent": true,
+      "voiceover": "¿Has cambiado de empresa este año en España? Cuidado, porque aunque ganes exactamente lo mismo, Hacienda puede darte un susto de más de 800 euros en la Renta."
+    },
+    {
+      "kicker": "ARTÍCULO 96 LIRPF",
+      "headline": "El mito de los 2 pagadores",
+      "metric": "22.000 € → 15.876 €",
+      "body": "No pagas más impuestos por tener dos trabajos. El problema es que cada empresa te retiene como si fuera tu único sueldo.",
+      "voiceover": "No es que pagues más impuestos por tener dos pagadores. Lo que pasa es que el límite para declarar baja a 15.876 euros y cada empresa te retiene un IRPF demasiado bajo."
+    },
+    {
+      "kicker": "SOLUCIÓN EN 10 SEGUNDOS",
+      "headline": "Anticípate con FiscalTracker",
+      "body": "Sube tus nóminas en PDF (se leen en RAM y se borran al instante) y mira tu Semáforo IRPF y el ajuste exacto del Modelo 145.",
+      "image": "docs/screenshots/mobile-dashboard.jpg",
+      "accent": true,
+      "voiceover": "Para evitar sorpresas, sube tus nóminas en PDF a FiscalTracker. Se leen en memoria sin guardarse en disco y te dice al instante cuánto IRPF pedir a Recursos Humanos con el Modelo 145."
+    },
+    {
+      "kicker": "TRACKER FINTECH SUITE",
+      "headline": "100 % Gratis y Privado",
+      "metric": "fiscaltracker.es",
+      "body": "Prueba la demo interactiva en 1 clic sin registro. Enlace en la bio y descripción.",
+      "accent": true,
+      "voiceover": "Es cien por cien gratis y puedes probar la demo en un clic sin registrarte en fiscaltracker punto es. Tienes el enlace en la descripción."
+    }
+  ]
+}
