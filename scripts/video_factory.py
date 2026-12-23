@@ -123,12 +123,15 @@ def _render_base_card(
     kicker = str(slide.get("kicker", "")).strip()
     if kicker:
         f_kicker = _load_font(32, bold=True)
-        draw.text((116, y), kicker.upper(), font=f_kicker, fill=EMERALD_BRIGHT)
-        y += 54
+        kt = kicker.upper()
+        kw = draw.textbbox((0, 0), kt, font=f_kicker)[2]
+        draw.text(((WIDTH - kw) // 2, y), kt, font=f_kicker, fill=EMERALD_BRIGHT)
+        y += 56
 
-    f_title = _load_font(62, bold=True)
+    f_title = _load_font(60, bold=True)
     for line in textwrap.wrap(str(slide.get("headline", "")), width=23):
-        draw.text((116, y), line, font=f_title, fill=TEXT)
+        lw = draw.textbbox((0, 0), line, font=f_title)[2]
+        draw.text(((WIDTH - lw) // 2, y), line, font=f_title, fill=TEXT)
         y += 74
 
     metric = str(slide.get("metric", "")).strip()
@@ -141,19 +144,24 @@ def _render_base_card(
             outline=(52, 211, 153, 150),
             width=2,
         )
-        f_metric = _load_font(62, bold=True)
+        f_metric = _load_font(60, bold=True)
         mb = draw.textbbox((0, 0), metric, font=f_metric)
         mx = (WIDTH - (mb[2] - mb[0])) // 2
-        draw.text((mx, y + 28), metric, font=f_metric, fill=EMERALD_BRIGHT)
+        draw.text((mx, y + 30), metric, font=f_metric, fill=EMERALD_BRIGHT)
         y += 160
 
     body = str(slide.get("body", "")).strip()
     if body:
-        y += 12
+        y += 16
         f_body = _load_font(38, bold=False)
-        for line in textwrap.wrap(body, width=36):
-            draw.text((116, y), line, font=f_body, fill=MUTED)
-            y += 50
+        paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
+        for p_idx, para in enumerate(paragraphs):
+            if p_idx > 0:
+                y += 20
+            for line in textwrap.wrap(para, width=34):
+                lw = draw.textbbox((0, 0), line, font=f_body)[2]
+                draw.text(((WIDTH - lw) // 2, y), line, font=f_body, fill=MUTED)
+                y += 50
 
     image_rel = str(slide.get("image", "")).strip()
     if image_rel:
@@ -223,10 +231,36 @@ def _probe_duration(ffmpeg_bin: str, media_path: Path) -> float:
     return 10.0
 
 
-def _group_captions(
-    timings: list[dict[str, Any]], max_chars: int = 56
+def _attach_original_punctuation(
+    timings: list[dict[str, Any]], full_narration: str
 ) -> list[dict[str, Any]]:
-    """Group word timestamps into natural readable phrases (splitting on punctuation)."""
+    """Restore Spanish punctuation (¿ ? ¡ ! , .) stripped by edge-tts WordBoundary."""
+    orig_tokens = full_narration.split()
+    if not timings or not orig_tokens:
+        return timings
+    strip_chars = "¿?¡!,.:;\"'()[]"
+    aligned: list[dict[str, Any]] = []
+    oi = 0
+    for item in timings:
+        raw_w = str(item["text"])
+        norm_w = raw_w.strip(strip_chars).lower()
+        chosen = raw_w
+        # Look ahead up to 3 original tokens for a match so punctuation is preserved cleanly
+        for look in range(3):
+            if oi + look < len(orig_tokens):
+                cand = orig_tokens[oi + look]
+                if cand.strip(strip_chars).lower() == norm_w:
+                    chosen = cand
+                    oi = oi + look + 1
+                    break
+        aligned.append({**item, "text": chosen})
+    return aligned
+
+
+def _group_captions(
+    timings: list[dict[str, Any]], max_chars: int = 58
+) -> list[dict[str, Any]]:
+    """Group word timestamps into natural full sentences/phrases preserving punctuation."""
     chunks: list[dict[str, Any]] = []
     current: list[dict[str, Any]] = []
     cur_len = 0
@@ -240,7 +274,7 @@ def _group_captions(
             cur_len = 0
         current.append(w)
         cur_len += len(wt) + 1
-        if wt.endswith((".", "?", "!", ",", ":", ";")) and cur_len >= 18:
+        if wt.endswith((".", "?", "!")) or (wt.endswith((",", ":", ";")) and cur_len >= 24):
             chunks.append(
                 {"start": current[0]["start"], "end": current[-1]["end"], "words": current}
             )
@@ -371,8 +405,11 @@ def build_video(script_path: Path, output_dir: Path) -> tuple[Path, Path]:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         full_mp3 = tmp_dir / "voice_full.mp3"
-        timings = asyncio.run(
-            _synthesize_full_tts_with_timings(full_narration, full_mp3, voice=voice, rate=rate)
+        timings = _attach_original_punctuation(
+            asyncio.run(
+                _synthesize_full_tts_with_timings(full_narration, full_mp3, voice=voice, rate=rate)
+            ),
+            full_narration,
         )
         total_dur = _probe_duration(ffmpeg_bin, full_mp3) + 0.30
 

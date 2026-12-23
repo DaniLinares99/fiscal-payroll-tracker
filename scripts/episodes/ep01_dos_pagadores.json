@@ -12,7 +12,7 @@
       "kicker": "ALERTA RENTA ESPAÑA",
       "headline": "¿Has cambiado de empresa este año?",
       "metric": "+800 € a pagar",
-      "body": "Aunque ganes exactamente el mismo sueldo, Hacienda puede darte un susto en junio.",
+      "body": "Aunque ganes exactamente lo mismo,\nHacienda puede darte un susto en junio.",
       "mascot": "alert",
       "accent": true,
       "voiceover": "¿Has cambiado de empresa este año en España? Cuidado, porque aunque ganes exactamente lo mismo, Hacienda puede darte un susto de más de 800 euros en la Renta."
@@ -21,7 +21,7 @@
       "kicker": "DESMONTANDO EL MITO",
       "headline": "NO pagas más impuestos",
       "metric": "Mismo IRPF anual",
-      "body": "Tener dos pagadores no te sube los impuestos, pero sí cambia las reglas del juego.",
+      "body": "Tener dos pagadores no sube tu IRPF,\npero sí cambia las reglas de retención.",
       "mascot": "explain",
       "voiceover": "Primero, no pagas más impuestos por tener dos trabajos, pero sí cambian las reglas."
     },
@@ -29,7 +29,7 @@
       "kicker": "ARTÍCULO 96 LIRPF",
       "headline": "El límite baja de golpe",
       "metric": "22.000 € → 15.876 €",
-      "body": "Cada empresa calcula tu retención por separado como si fuera tu único sueldo del año.",
+      "body": "Cada empresa calcula tu retención\ncomo si fuera tu único sueldo del año.",
       "mascot": "alert",
       "accent": true,
       "voiceover": "El límite obligatorio baja a quince mil ochocientos setenta y seis euros, y cada empresa calcula tu retención por separado."
@@ -37,7 +37,7 @@
     {
       "kicker": "SOLUCIÓN EN 10 SEGUNDOS",
       "headline": "Anticípate con FiscalTracker",
-      "body": "Sube tus nóminas PDF (100 % en memoria, cero archivos guardados) y mira tu Semáforo IRPF al instante.",
+      "body": "Sube tus nóminas PDF (100 % en RAM).\nMira tu Semáforo IRPF al instante.",
       "image": "docs/screenshots/mobile-dashboard.jpg",
       "accent": true,
       "voiceover": "Para evitar sorpresas, sube tus nóminas en PDF a FiscalTracker. Se leen en memoria sin guardarse en disco."
@@ -46,7 +46,7 @@
       "kicker": "AJUSTE MODELO 145",
       "headline": "Pide el % exacto a RRHH",
       "metric": "0 € de sustos en junio",
-      "body": "Te calculamos el porcentaje exacto de IRPF para los meses restantes del año.",
+      "body": "Te calculamos el % exacto de IRPF\npara los meses restantes del año.",
       "mascot": "explain",
       "voiceover": "Te calcula al instante el porcentaje exacto de IRPF que pedir a Recursos Humanos con el Modelo 145."
     },
@@ -54,7 +54,7 @@
       "kicker": "TRACKER FINTECH SUITE",
       "headline": "100 % Gratis y Privado",
       "metric": "fiscaltracker.es",
-      "body": "Prueba la demo interactiva en 1 clic sin registrarte. Enlace en la descripción.",
+      "body": "Prueba la demo en 1 clic sin registro.\nEnlace en la descripción.",
       "mascot": "happy",
       "accent": true,
       "voiceover": "Es totalmente gratis y tienes demo en un clic en fiscaltracker punto es. Enlace en la descripción."
