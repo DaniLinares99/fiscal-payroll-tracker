@@ -33,6 +33,8 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fpdf import FPDF
 from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.ai_advisor import (
     build_deterministic_fiscal_explanation,
@@ -45,6 +47,7 @@ from src.api.deps import (
     get_admin_context,
     get_admin_repo,
     get_auth_context,
+    get_db_manager,
     get_deductions_repo,
     get_feature_gate,
     get_holiday_repo,
@@ -344,6 +347,18 @@ def create_app() -> FastAPI:
     @app.api_route("/_stcore/health", methods=["GET", "HEAD"])
     async def health() -> dict[str, str]:
         return {"status": "ok", "service": "fiscaltracker-api"}
+
+    @app.api_route("/health/db", methods=["GET", "HEAD"])
+    def health_db() -> dict[str, str]:
+        try:
+            with get_db_manager().session() as session:
+                session.execute(text("SELECT 1"))
+            return {"status": "ok", "db": "ok"}
+        except SQLAlchemyError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Base de datos temporalmente no disponible.",
+            ) from exc
 
     # ==========================================================================
     # Authentication, Google OAuth 2.0, Magic Link, 2FA TOTP & Sessions

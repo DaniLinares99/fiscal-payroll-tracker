@@ -1,0 +1,20 @@
+name: Keep-Alive Supabase Database
+
+on:
+  schedule:
+    # Run once every 3 days at 06:00 UTC (~10 lightweight SELECT 1 pings/month)
+    # Prevents Supabase Free Tier automatic pausing after 7 days of SQL inactivity.
+    - cron: "0 6 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping-db:
+    name: Lightweight DB Keep-Alive (SELECT 1)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping FiscalTracker /health/db
+        run: |
+          curl -fsS --retry 2 --retry-delay 10 --max-time 45 "https://app.fiscaltracker.es/health/db"

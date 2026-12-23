@@ -453,6 +453,10 @@ def test_uptimerobot_health_register_head_and_blog_routes(
         r_health_head = client.head("/health")
         assert r_health_head.status_code == 200
 
+        r_health_db = client.get("/health/db")
+        assert r_health_db.status_code == 200
+        assert r_health_db.json() == {"status": "ok", "db": "ok"}
+
         r_reg_head = client.head("/register")
         assert r_reg_head.status_code == 200
 
