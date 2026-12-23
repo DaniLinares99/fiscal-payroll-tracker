@@ -55,7 +55,7 @@ def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | Ima
     return ImageFont.load_default()
 
 
-def _load_mascot_badge(repo_root: Path, mood: str, size: int = 330) -> Image.Image | None:
+def _load_mascot_badge(repo_root: Path, mood: str, size: int = 470) -> Image.Image | None:
     """Load a circular/rounded glowing emerald mascot badge for reuse across videos."""
     path = repo_root / "scripts" / "assets" / f"mascot_{mood}.jpg"
     if not path.exists():
@@ -107,10 +107,23 @@ def _render_base_card(
     )
     draw.text((px + 30, 132), pill_text, font=f_pill, fill=EMERALD_BRIGHT)
 
-    # Card area
+    # Compact, punchy top card (kicker + headline + optional metric ONLY)
     has_mascot = bool(str(slide.get("mascot", "")).strip())
-    card_top = 220
-    card_bottom = 1015 if has_mascot else 1330
+    has_image = bool(str(slide.get("image", "")).strip())
+    card_top = 212
+    kicker = str(slide.get("kicker", "")).strip()
+    headline_lines = textwrap.wrap(str(slide.get("headline", "")), width=22)
+    metric = str(slide.get("metric", "")).strip()
+
+    # Auto-size card height cleanly to content so visuals get maximum space
+    est_h = 56
+    if kicker:
+        est_h += 54
+    est_h += len(headline_lines) * 76
+    if metric:
+        est_h += 164
+    card_bottom = min(840, card_top + est_h + 26)
+
     draw.rounded_rectangle(
         (68, card_top, WIDTH - 68, card_bottom),
         radius=36,
@@ -119,65 +132,51 @@ def _render_base_card(
         width=3,
     )
 
-    y = card_top + 52
-    kicker = str(slide.get("kicker", "")).strip()
+    y = card_top + 44
     if kicker:
         f_kicker = _load_font(32, bold=True)
         kt = kicker.upper()
         kw = draw.textbbox((0, 0), kt, font=f_kicker)[2]
         draw.text(((WIDTH - kw) // 2, y), kt, font=f_kicker, fill=EMERALD_BRIGHT)
-        y += 56
+        y += 54
 
-    f_title = _load_font(60, bold=True)
-    for line in textwrap.wrap(str(slide.get("headline", "")), width=23):
+    f_title = _load_font(62, bold=True)
+    for line in headline_lines:
         lw = draw.textbbox((0, 0), line, font=f_title)[2]
         draw.text(((WIDTH - lw) // 2, y), line, font=f_title, fill=TEXT)
-        y += 74
+        y += 76
 
-    metric = str(slide.get("metric", "")).strip()
     if metric:
         y += 18
         draw.rounded_rectangle(
-            (116, y, WIDTH - 116, y + 132),
+            (116, y, WIDTH - 116, y + 128),
             radius=24,
-            fill=(16, 185, 129, 30),
-            outline=(52, 211, 153, 150),
+            fill=(16, 185, 129, 32),
+            outline=(52, 211, 153, 155),
             width=2,
         )
-        f_metric = _load_font(60, bold=True)
+        f_metric = _load_font(62, bold=True)
         mb = draw.textbbox((0, 0), metric, font=f_metric)
         mx = (WIDTH - (mb[2] - mb[0])) // 2
-        draw.text((mx, y + 30), metric, font=f_metric, fill=EMERALD_BRIGHT)
-        y += 160
+        draw.text((mx, y + 26), metric, font=f_metric, fill=EMERALD_BRIGHT)
 
-    body = str(slide.get("body", "")).strip()
-    if body:
-        y += 16
-        f_body = _load_font(38, bold=False)
-        paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
-        for p_idx, para in enumerate(paragraphs):
-            if p_idx > 0:
-                y += 20
-            for line in textwrap.wrap(para, width=34):
-                lw = draw.textbbox((0, 0), line, font=f_body)[2]
-                draw.text(((WIDTH - lw) // 2, y), line, font=f_body, fill=MUTED)
-                y += 50
-
-    image_rel = str(slide.get("image", "")).strip()
-    if image_rel:
-        shot_path = repo_root / image_rel
+    # Large, clearly readable app screenshot in the dedicated visual center zone
+    if has_image and not has_mascot:
+        shot_path = repo_root / str(slide["image"]).strip()
         if shot_path.exists():
             shot = Image.open(shot_path).convert("RGB")
-            max_w = WIDTH - 240
-            max_h = max(200, card_bottom - y - 36)
+            vis_top = card_bottom + 36
+            vis_bottom = 1396
+            max_w = WIDTH - 150
+            max_h = max(320, vis_bottom - vis_top)
             shot.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
             sx = (WIDTH - shot.width) // 2
-            sy = y + 16
+            sy = vis_top + (max_h - shot.height) // 2
             draw.rounded_rectangle(
-                (sx - 6, sy - 6, sx + shot.width + 6, sy + shot.height + 6),
-                radius=22,
-                outline=(52, 211, 153, 165),
-                width=3,
+                (sx - 8, sy - 8, sx + shot.width + 8, sy + shot.height + 8),
+                radius=26,
+                outline=(52, 211, 153, 185),
+                width=4,
             )
             img.paste(shot, (sx, sy))
 
@@ -320,9 +319,9 @@ def _draw_dynamic_overlays(
         mw = max(1, int(mascot.width * scale))
         mh = max(1, int(mascot.height * scale))
         m_img = mascot.resize((mw, mh), Image.Resampling.BILINEAR) if scale < 0.999 else mascot
-        bob = int(math.sin(t * 4.5) * 9)
+        bob = int(math.sin(t * 4.5) * 10)
         mx = (WIDTH - mw) // 2
-        my = 1048 + bob + int((1.0 - pop) * 28)
+        my = 875 + bob + int((1.0 - pop) * 30)
         out.paste(m_img, (mx, my), m_img)
 
     # Live word-highlighted captions
