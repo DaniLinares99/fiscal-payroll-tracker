@@ -38,7 +38,9 @@ jobs:
           pip install -r requirements.txt pip-audit
 
       - name: Scan installed packages for known vulnerabilities
-        run: pip-audit --desc
+        # CVE-2026-137940 (Pillow 13.0.0 ImageMath SIGFPE on crafted mode-I TIFF):
+        # No upstream fix released yet; unreachable here (ImageMath unused & TIFF uploads blocked).
+        run: pip-audit --desc --ignore-vuln CVE-2026-137940
 
   quality-and-tests:
     name: Ruff, Mypy & Pytest (Python 3.12)
