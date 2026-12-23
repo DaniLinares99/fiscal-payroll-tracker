@@ -1,0 +1,42 @@
+{
+  "slug": "ep03_amortizar_plazo_cuota",
+  "brand_tag": "TRACKER SUITE · HOMETRACKER",
+  "cta_footer": "hometracker.es · 100 % Gratis",
+  "voice": "es-ES-AlvaroNeural",
+  "rate": "+16%",
+  "title": "¿Amortizar hipoteca reduciendo PLAZO o CUOTA? La diferencia real #Shorts",
+  "description": "Si vas a adelantar dinero de tu hipoteca en España, elegir entre reducir plazo o reducir cuota cambia miles de euros en intereses totales.\n\nSimúlalo gratis con tus números reales (y compara amortizar vs. invertir) en https://hometracker.es",
+  "hashtags": ["#Hipoteca", "#FinanzasPersonales", "#ViviendaEspaña", "#AmortizarHipoteca", "#HomeTracker", "#Shorts"],
+  "slides": [
+    {
+      "kicker": "DECISIÓN HIPOTECARIA",
+      "headline": "¿Reducir PLAZO o reducir CUOTA?",
+      "metric": "Miles de € en juego",
+      "mascot": "alert",
+      "accent": true,
+      "voiceover": "Si tienes ahorros para amortizar hipoteca en España, la decisión entre reducir plazo o reducir cuota puede cambiarte miles de euros."
+    },
+    {
+      "kicker": "MATEMÁTICA BANCARIA",
+      "headline": "Reducir plazo ahorra más intereses",
+      "metric": "Menos años = menos TIN",
+      "mascot": "explain",
+      "voiceover": "Matemáticamente, reducir plazo siempre ahorra muchos más intereses porque el banco cobra intereses durante menos años."
+    },
+    {
+      "kicker": "CUÁNDO ELEGIR CUOTA",
+      "headline": "Si buscas liquidez mensual",
+      "metric": "Cuota más baja ya",
+      "mascot": "explain",
+      "voiceover": "En cambio, reducir cuota te da oxígeno cada mes desde el primer día y baja tu riesgo si el Euríbor vuelve a subir."
+    },
+    {
+      "kicker": "SIMÚLALO EN 1 CLIC",
+      "headline": "Compara cara a cara gratis",
+      "metric": "hometracker.es",
+      "mascot": "happy",
+      "accent": true,
+      "voiceover": "En HomeTracker punto es puedes simular tu amortización exacta, ver los años ahorrados y comparar si te compensa más amortizar o invertir. Gratis y sin registro."
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "slug": "ep05_comprar_o_alquilar",
+  "brand_tag": "TRACKER SUITE · HOMETRACKER",
+  "cta_footer": "hometracker.es · 100 % Gratis",
+  "voice": "es-ES-AlvaroNeural",
+  "rate": "+16%",
+  "title": "¿Comprar piso o alquilar en España en 2026? El coste oculto #Shorts",
+  "description": "Antes de comprar vivienda en España, no solo necesitas el 20 % de entrada: el ITP, IVA, AJD, notaría y registro cambian muchísimo según tu Comunidad Autónoma.\n\nCalcula el ahorro inicial exacto en las 19 CCAA y compara comprar vs. alquilar gratis en https://hometracker.es",
+  "hashtags": ["#ComprarCasa", "#AlquilerEspaña", "#Hipoteca2026", "#ITP", "#HomeTracker", "#Shorts"],
+  "slides": [
+    {
+      "kicker": "VIVIENDA EN ESPAÑA",
+      "headline": "¿Con el 20 % de entrada basta?",
+      "metric": "Necesitas ~30 % real",
+      "mascot": "alert",
+      "accent": true,
+      "voiceover": "Mucha gente cree que para comprar un piso en España solo hace falta el veinte por ciento de entrada, pero se olvida de los impuestos."
+    },
+    {
+      "kicker": "19 COMUNIDADES AUTÓNOMAS",
+      "headline": "El ITP cambia miles de euros",
+      "metric": "Del 4 % al 10 %+",
+      "mascot": "explain",
+      "voiceover": "Entre el ITP de segunda mano, o el IVA más AJD en obra nueva, notaría y registro, los gastos oscilan entre un seis y un doce por ciento extra."
+    },
+    {
+      "kicker": "COSTE DE OPORTUNIDAD",
+      "headline": "¿Y si alquilas e inviertes?",
+      "metric": "Proyección a 10, 20 y 30 años",
+      "mascot": "explain",
+      "voiceover": "Además, debes comparar si esa entrada invertida te genera más patrimonio que comprar a diez, veinte o treinta años."
+    },
+    {
+      "kicker": "TRACKER FINTECH SUITE",
+      "headline": "Calcula tu caso real gratis",
+      "metric": "hometracker.es",
+      "mascot": "happy",
+      "accent": true,
+      "voiceover": "Haz tus cuentas exactas para las diecinueve comunidades autónomas gratis y sin registro en hometracker punto es."
+    }
+  ]
+}

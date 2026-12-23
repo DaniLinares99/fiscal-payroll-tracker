@@ -1,0 +1,42 @@
+{
+  "slug": "ep04_guardias_festivos",
+  "brand_tag": "TRACKER SUITE · FISCALTRACKER",
+  "cta_footer": "fiscaltracker.es · 100 % Gratis",
+  "voice": "es-ES-AlvaroNeural",
+  "rate": "+16%",
+  "title": "¿Haces guardias IT? Comprueba si te pagan bien los festivos #Shorts",
+  "description": "Muchas nóminas en España confunden festivos autonómicos, locales o turnos que cruzan la medianoche al liquidar guardias y horas extra.\n\nAudita tus guardias (.ics incluido) y genera el borrador de reclamación a RRHH gratis en https://fiscaltracker.es",
+  "hashtags": ["#GuardiasIT", "#HorasExtra", "#Nomina", "#ProgramadoresEspaña", "#FiscalTracker", "#Shorts"],
+  "slides": [
+    {
+      "kicker": "GUARDIAS Y HORAS EXTRA",
+      "headline": "¿Te pagan bien tus guardias?",
+      "metric": "Errores muy frecuentes",
+      "mascot": "alert",
+      "accent": true,
+      "voiceover": "Si haces guardias técnicas o horas extra en España, cuidado, porque los errores en festivos y cambios de día son súper frecuentes."
+    },
+    {
+      "kicker": "EL FALLO CLÁSICO",
+      "headline": "Festivos BOE y medianoche",
+      "metric": "Tarifa distinta cada día",
+      "mascot": "explain",
+      "voiceover": "Cuando una guardia cruza las doce de la noche o cae en festivo autonómico o local, muchas empresas liquidan el tramo con tarifa normal."
+    },
+    {
+      "kicker": "AUDITORÍA AUTOMÁTICA",
+      "headline": "Importa tu .ics y concilia",
+      "image": "docs/screenshots/mobile-oncall.jpg",
+      "accent": true,
+      "voiceover": "Con FiscalTracker importas tu calendario de guardias, aplica automáticamente los festivos del BOE de tu comunidad y compara contra tu nómina."
+    },
+    {
+      "kicker": "RECLAMA EN 1 CLIC",
+      "headline": "Borrador listo para RRHH",
+      "metric": "fiscaltracker.es",
+      "mascot": "happy",
+      "accent": true,
+      "voiceover": "Si falta dinero, te redacta al instante el correo de reclamación a Recursos Humanos. Pruébalo gratis en fiscaltracker punto es."
+    }
+  ]
+}

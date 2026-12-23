@@ -1,0 +1,49 @@
+{
+  "slug": "ep02_modelo145_irpf",
+  "brand_tag": "TRACKER SUITE · FISCALTRACKER",
+  "cta_footer": "fiscaltracker.es · 100 % Gratis",
+  "voice": "es-ES-AlvaroNeural",
+  "rate": "+16%",
+  "title": "¿Tu empresa te retiene mal el IRPF? Compruébalo en 10 segundos #Shorts",
+  "description": "Muchas empresas retienen un IRPF más bajo del que te corresponde (por subidas salariales, bonus o cambio de contrato) y el susto llega en la Renta.\n\nDescubre tu Semáforo IRPF y el % exacto para pedir a RRHH con el Modelo 145 gratis y sin guardar tus PDFs en https://fiscaltracker.es",
+  "hashtags": ["#IRPF", "#Modelo145", "#Nomina", "#Renta2026", "#FinanzasEspaña", "#FiscalTracker", "#Shorts"],
+  "slides": [
+    {
+      "kicker": "REVISA TU NÓMINA",
+      "headline": "¿Te están reteniendo poco IRPF?",
+      "metric": "Susto en junio",
+      "mascot": "alert",
+      "accent": true,
+      "voiceover": "¿Sabes si tu empresa te está reteniendo bien el IRPF este año? Un fallo de solo dos puntos puede costarte cientos de euros en la Renta."
+    },
+    {
+      "kicker": "POR QUÉ OCURRE",
+      "headline": "Bonus, subidas o contrato nuevo",
+      "metric": "Tipo efectivo ≠ Retención",
+      "mascot": "explain",
+      "voiceover": "Cuando cobras un bonus, te suben el sueldo o cambias de contrato a mitad de año, tu retención mensual suele quedarse corta."
+    },
+    {
+      "kicker": "SEMÁFORO IRPF",
+      "headline": "Diagnóstico en 10 segundos",
+      "image": "docs/screenshots/mobile-dashboard.jpg",
+      "accent": true,
+      "voiceover": "Con FiscalTracker subes tu nómina en PDF, se lee en memoria sin guardarse en disco y ves tu Semáforo IRPF al instante."
+    },
+    {
+      "kicker": "SOLUCIÓN LEGAL",
+      "headline": "Ajusta tu Modelo 145",
+      "metric": "Pide tu % exacto a RRHH",
+      "mascot": "explain",
+      "voiceover": "Además te calcula el porcentaje exacto de retención que puedes pedir a Recursos Humanos con el Modelo 145 para llegar a cero euros en junio."
+    },
+    {
+      "kicker": "TRACKER FINTECH SUITE",
+      "headline": "100 % Gratis y Privado",
+      "metric": "fiscaltracker.es",
+      "mascot": "happy",
+      "accent": true,
+      "voiceover": "Pruébalo gratis hoy mismo en fiscaltracker punto es. Tienes el enlace en la descripción."
+    }
+  ]
+}
