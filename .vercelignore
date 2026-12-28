@@ -1,0 +1,22 @@
+# Exclude non-runtime files from Vercel Serverless bundle
+.git
+.github
+.venv
+.mypy_cache
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
+credentials
+docker
+docs
+landing
+migrations
+output
+scripts
+tests
+*.md
+wrangler.jsonc
+requirements-dev.txt
+.env
+.env.*

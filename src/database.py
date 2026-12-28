@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Engine, create_engine, delete, event, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from src.config import Settings, get_settings
 from src.crypto import (
@@ -87,13 +89,17 @@ class DatabaseManager:
         if self.database_url.startswith("sqlite"):
             connect_args["check_same_thread"] = False
         elif self.is_postgres:
-            # Cap pool below Supabase Session Pooler limit (15) even across overlapping deploys
-            engine_kwargs = {
-                "pool_size": 4,
-                "max_overflow": 2,
-                "pool_timeout": 15,
-                "pool_recycle": 300,
-            }
+            if os.getenv("VERCEL"):
+                # Serverless functions should not keep idle pools against Supabase Session Pooler
+                engine_kwargs = {"poolclass": NullPool}
+            else:
+                # Cap pool below Supabase Session Pooler limit (15) even across overlapping deploys
+                engine_kwargs = {
+                    "pool_size": 4,
+                    "max_overflow": 2,
+                    "pool_timeout": 15,
+                    "pool_recycle": 300,
+                }
             if ":6543" in self.database_url:
                 connect_args["prepare_threshold"] = None
 
