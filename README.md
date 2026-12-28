@@ -1,7 +1,7 @@
 # 💼 FiscalTracker
 
 [![Landing](https://img.shields.io/badge/Landing-fiscaltracker.es-059669?logo=cloudflare&logoColor=white)](https://fiscaltracker.es)
-[![App](https://img.shields.io/badge/App-app.fiscaltracker.es-10B981?logo=render&logoColor=white)](https://app.fiscaltracker.es)
+[![App](https://img.shields.io/badge/App-app.fiscaltracker.es-10B981?logo=vercel&logoColor=white)](https://app.fiscaltracker.es)
 [![CI](https://github.com/DaniLinares99/fiscal-payroll-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/DaniLinares99/fiscal-payroll-tracker/actions/workflows/ci.yml)
 [![Typing](https://img.shields.io/badge/mypy-strict-blue)](pyproject.toml)
 [![Linting](https://img.shields.io/badge/linter-ruff-D7FF64?logo=ruff&logoColor=black)](pyproject.toml)
@@ -85,8 +85,8 @@ flowchart TB
 ```
 
 - **Frontend:** `pwa/` se sirve como archivos estáticos desde FastAPI siguiendo el Design System oficial de la **Tracker FinTech Suite** (100 % alineado con [HomeTracker](https://hometracker.es)); no requiere Node ni compilación.
-- **Hosting (0 €/mes):** landing SEO estática (`landing/` + `wrangler.jsonc` + `landing/_headers`) en **Cloudflare Workers Static Assets** (`fiscaltracker.es`), API + PWA en **Render** (`app.fiscaltracker.es`, Docker no-root) y PostgreSQL + RLS en **Supabase EU**.
-- **Automatizaciones:** `.github/workflows/ci.yml` (`pip-audit`, Ruff, Mypy strict, Pytest), `boe-radar.yml` (radar semanal BOE), `keepalive.yml` y `dependabot.yml`.
+- **Hosting (0 €/mes):** landing SEO estática (`landing/` + `wrangler.jsonc` + `landing/_headers`) en **Cloudflare Workers Static Assets** (`fiscaltracker.es`), API + PWA en **Vercel Free Serverless** (`app.fiscaltracker.es`, región europea `fra1` Frankfurt, `api/index.py` + `vercel.json`) y PostgreSQL + RLS en **Supabase EU**.
+- **Automatizaciones:** `.github/workflows/ci.yml` (`pip-audit`, Ruff, Mypy strict, Pytest), `boe-radar.yml` (radar semanal BOE), `supabase-keepalive.yml` (keep-alive SQL cada 3 días) y `dependabot.yml`.
 
 ---
 
@@ -94,9 +94,10 @@ flowchart TB
 
 ```text
 .
-├── .github/             # ci.yml (pip-audit + Ruff + Mypy + Pytest), boe-radar.yml, keepalive.yml, dependabot.yml
+├── .github/             # ci.yml (pip-audit + Ruff + Mypy + Pytest), boe-radar.yml, supabase-keepalive.yml, dependabot.yml
+├── api/                 # index.py (entrypoint FastAPI Serverless para Vercel)
 ├── data/tax_rules/      # Parámetros fiscales anuales versionados (2025.json, 2026.json, 2027.json)
-├── docker/              # Dockerfile (multi-stage, no-root) y docker-compose.yml
+├── docker/              # Dockerfile (multi-stage, no-root, con Tesseract OCR) y docker-compose.yml
 ├── landing/             # Landing SEO estática bilingüe (Cloudflare Workers) + _headers A+
 ├── migrations/          # 001–011: esquema, RGPD, RLS completo, Beckham, comercial, OAuth, festivos, deducciones
 ├── pwa/                 # Frontend PWA (index.html, css/, js/, sw.js, manifest, iconos SVG/PNG)
@@ -105,13 +106,14 @@ flowchart TB
 │   ├── api/             # FastAPI: main.py (rutas) y deps.py (auth/repos)
 │   ├── ai_advisor.py    # Explicador de Renta IA Zero-PII (caché SHA-256 + fallback local)
 │   ├── ai_parser.py     # Fallback híbrido Gemini Zero-PII para nóminas PDF desconocidas
+│   ├── ocr.py           # OCR local Zero-PII en RAM (activo en despliegues Docker con Tesseract)
 │   ├── tax_rules.py     # Cargador tipado de reglas fiscales anuales (data/tax_rules/)
 │   ├── deductions.py    # Deducciones estatales/autonómicas + Base del Ahorro + tramos IRPF
 │   ├── config.py        # Ajustes (.env)
 │   ├── security.py      # NIF/NIE, scrypt, JWT, validación de PDF
 │   ├── crypto.py        # Cifrado de campos, índice ciego, TOTP
 │   ├── models.py        # SQLAlchemy 2.0 + Pydantic v2
-│   ├── database.py      # Repositorios multi-tenant
+│   ├── database.py      # Repositorios multi-tenant (NullPool automático en Vercel Serverless)
 │   ├── parser.py        # Extractor local de nóminas PDF
 │   ├── engine.py        # Motor fiscal + Auditor Automático de Nóminas
 │   ├── holidays.py      # Calendario laboral BOE (2026-2027) y festivos locales
@@ -121,10 +123,12 @@ flowchart TB
 │   ├── billing.py       # LemonSqueezy + feature flags
 │   └── mailer.py        # Email transaccional y alertas de seguridad (Resend / SMTP)
 ├── tests/
+├── vercel.json          # Despliegue Vercel FastAPI Serverless (app.fiscaltracker.es, fra1)
 ├── wrangler.jsonc       # Despliegue Cloudflare Workers Static Assets (fiscaltracker.es)
 ├── .env.example
 ├── pyproject.toml
-└── requirements.txt
+├── requirements.txt
+└── requirements-dev.txt
 ```
 
 ---
